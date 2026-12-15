@@ -380,7 +380,7 @@ jobs:
           # ===== 第一段：后台还没起（断网 / 后台挂了），日志必须落盘不丢 =====
           echo "==== 第一段：后台未起，probe 仍要落盘不丢（应退出码 2） ===="
           set +e
-          timeout -k 5 60 "$probe" "http://127.0.0.1:$port" "visitor" "sanguai-demo" "2000" >"$work/probe1.out" 2>&1
+          timeout -k 5 60 "$probe" "http://127.0.0.1:$port" "visitor" "ci-sanguai-demo-0123456789abcdef" "2000" >"$work/probe1.out" 2>&1
           code_down=$?
           set -e
           out_down="$(cat "$work/probe1.out")"
@@ -410,7 +410,7 @@ jobs:
           if [ "$ready" -ne 1 ]; then echo "server 30 秒内没起来（端口 $port）" >&2; cat "$work/server.out" >&2; exit 1; fi
 
           set +e
-          timeout -k 5 60 "$probe" "http://127.0.0.1:$port" "visitor" "sanguai-demo" "15000" >"$work/probe2.out" 2>&1
+          timeout -k 5 60 "$probe" "http://127.0.0.1:$port" "visitor" "ci-sanguai-demo-0123456789abcdef" "15000" >"$work/probe2.out" 2>&1
           code_up=$?
           set -e
           out_up="$(cat "$work/probe2.out")"

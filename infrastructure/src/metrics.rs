@@ -221,7 +221,8 @@ mod tests {
         let m = compute(lines.iter().map(|s| s.as_str()));
         assert_eq!(m.chat_sessions, 3, "chat_send 会话：a/b/c");
         assert_eq!(m.handoff_sessions, 2, "只有 a/b 既聊天又转人工");
-        assert_eq!(m.handoff_requests, 3, "a 1 次 + b 2 次");
+        // handoff_requests 统计所有会话（含 d 1 条脏请求）：a 1 + b 2 + d 1 = 4。
+        assert_eq!(m.handoff_requests, 4, "a 1 次 + b 2 次 + d 1 次（总条数）");
         assert_eq!(m.responded_sessions, 2);
         assert_eq!(m.handoff_rate, Some(2.0 / 3.0));
         assert_eq!(m.handoff_rate_percent(), Some(66.7));

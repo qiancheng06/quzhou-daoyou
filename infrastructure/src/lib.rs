@@ -42,7 +42,10 @@ pub fn load_seed() -> KbSeed {
 }
 
 // ---------------- 常量 ----------------
-pub const DEFAULT_TOKEN: &str = "sanguai-demo";
+/// CI / 集成测试统一注入的应用 token（P1-2）。≥32 hex（128 bit），
+/// 满足 sled_store 首开的强凭据门槛；生产环境首开仍走 CSPRNG 随机值，
+/// 代码里不再有任何「生产可用的默认弱 token」。
+pub const DEFAULT_TOKEN: &str = "ci-sanguai-demo-0123456789abcdef";
 /// 后台默认端口（**唯一默认值来源**）。
 /// 运行时用 `SANGUAI_PORT` 覆盖；监听地址由
 /// `http_server::resolve_addr()` 统一算出，界面 / 文档不得再各自写死。

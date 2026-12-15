@@ -33,7 +33,7 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
     // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
-    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "ci-sanguai-demo-0123456789abcdef");
     d
 }
 
@@ -353,17 +353,17 @@ fn registered_routes_match_api_contract_doc() {
         .expect("读不到 ../docs/api-contract.md（测试的工作目录应是 infrastructure/）");
 
     let relative = contract_from_doc(&doc);
-    // 先证明「解析器真的读出了东西」：契约表是 65 条路径 / 79 个方法对。
+    // 先证明「解析器真的读出了东西」：契约表是 66 条路径 / 80 个方法对。
     let rel_paths: BTreeSet<&str> = relative.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(
         rel_paths.len(),
-        65,
+        66,
         "契约表解析出 {} 条路径，预期 65 条（要么文档变了，要么解析器坏了）：{rel_paths:#?}",
         rel_paths.len()
     );
     assert_eq!(
         relative.len(),
-        79,
+        80,
         "契约表解析出 {} 个方法对，预期 79 个：{relative:#?}",
         relative.len()
     );

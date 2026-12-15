@@ -1108,7 +1108,7 @@ jobs:
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
           # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
-          $env:SANXIAOYAO_APP_TOKEN = "sanguai-demo"
+          $env:SANXIAOYAO_APP_TOKEN = "ci-sanguai-demo-0123456789abcdef"
           $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
 
           # 先把「启动即退出」和「起不来」分开报：v0.5.1 的 B 版就是 dll 缺
@@ -1151,7 +1151,7 @@ jobs:
             )
           } | ConvertTo-Json -Depth 8
           $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/v1/events" -Method Post `
-            -Headers @{ "X-App-Token" = "sanguai-demo" } -Body $body -ContentType "application/json" -UseBasicParsing
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef" } -Body $body -ContentType "application/json" -UseBasicParsing
           $hdrRid = [string]$resp.Headers["x-request-id"]
           if (-not $hdrRid) { throw "上报响应缺 X-Request-Id" }
           $j = $resp.Content | ConvertFrom-Json
@@ -1226,7 +1226,7 @@ jobs:
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
           # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
-          $env:SANXIAOYAO_APP_TOKEN = "sanguai-demo"
+          $env:SANXIAOYAO_APP_TOKEN = "ci-sanguai-demo-0123456789abcdef"
           $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
 
           # 先整包重编（与三端同一套特性、同一份 dll），并刷新分发包里的 dll，
@@ -1253,7 +1253,7 @@ jobs:
           # 第一段断网留队 → 第二段后台起来后必须把这批补传掉（真实补传验证）。
           $env:SANXIAOYAO_EVENT_DIR = Join-Path $probedir "events"
           Write-Host "==== 第一段：后台未起，probe 仍要落盘不丢（应退出码 2） ===="
-          $outDown = & $probeExe "http://127.0.0.1:$port" "visitor" "sanguai-demo" "2000" 2>&1
+          $outDown = & $probeExe "http://127.0.0.1:$port" "visitor" "ci-sanguai-demo-0123456789abcdef" "2000" 2>&1
           $codeDown = $LASTEXITCODE
           $outDown | Write-Host
           $txtDown = $outDown -join "`n"
@@ -1289,7 +1289,7 @@ jobs:
           if (-not $ready) { try { $srv.Kill() } catch {} ; throw "server 30 秒内没起来（端口 $port）" }
 
           Write-Host "==== 第二段：后台已起，probe 补传（15 秒内应清空队列） ===="
-          $out = & $probeExe "http://127.0.0.1:$port" "visitor" "sanguai-demo" "15000" 2>&1
+          $out = & $probeExe "http://127.0.0.1:$port" "visitor" "ci-sanguai-demo-0123456789abcdef" "15000" 2>&1
           $code = $LASTEXITCODE
           $out | Write-Host
           if ($code -ne 0) { throw "log_probe 退出码 $code（日志没发出去）" }
@@ -1328,12 +1328,12 @@ jobs:
 
           # 后台接口能查（管理员登录 → 按 app / level / q 筛）。
           $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/login" -Method Post `
-            -Headers @{ "X-App-Token" = "sanguai-demo" } -ContentType "application/json" `
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef" } -ContentType "application/json" `
             -Body (@{ username = "admin"; password = "admin123" } | ConvertTo-Json)
           $adminToken = $login.data.token
           if (-not $adminToken) { throw "管理员登录失败：$($login | ConvertTo-Json -Compress)" }
           $lst = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/logs?app=log_probe&level=warning&limit=50" `
-            -Headers @{ "X-App-Token" = "sanguai-demo"; "X-Admin-Token" = $adminToken }
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef"; "X-Admin-Token" = $adminToken }
           Write-Host "==== /v1/admin/logs 响应 ===="
           $lst | ConvertTo-Json -Depth 8 | Write-Host
           if ($lst.code -ne 0) { throw "日志接口 code 非 0：$($lst | ConvertTo-Json -Compress)" }
@@ -1350,14 +1350,14 @@ jobs:
             message = "胡柚怎么保存更久？"; session_id = "e2e-log-session"
           } | ConvertTo-Json
           $chat = Invoke-WebRequest -Uri "http://127.0.0.1:$port/v1/chat" -Method Post `
-            -Headers @{ "X-App-Token" = "sanguai-demo"; "X-Trace-Id" = $tid; "X-Client" = "visitor" } `
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef"; "X-Trace-Id" = $tid; "X-Client" = "visitor" } `
             -Body $chatBody -ContentType "application/json" -UseBasicParsing
           $echo = [string]$chat.Headers["x-trace-id"]
           Write-Host "==== 提问响应头 X-Trace-Id=$echo ===="
           if ($echo -ne $tid) { throw "响应头没回传客户端 trace_id：$echo" }
 
           $detail = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/traces/$tid" `
-            -Headers @{ "X-App-Token" = "sanguai-demo"; "X-Admin-Token" = $adminToken }
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef"; "X-Admin-Token" = $adminToken }
           Write-Host "==== /v1/admin/traces/$tid 完整响应原文 ===="
           $detail | ConvertTo-Json -Depth 12 | Write-Host
           if ($detail.code -ne 0) { throw "追踪详情接口 code 非 0：$($detail | ConvertTo-Json -Compress)" }
@@ -1372,7 +1372,7 @@ jobs:
           #   * 配了模型源 → 明细非空，且带模型名 / 地址（不含 key）/ 耗时 / 状态码 / token；
           #   * 没配模型源 → 本地知识库作答，answer_source=kb 且 model_calls 是空数组。
           $models = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/models" `
-            -Headers @{ "X-App-Token" = "sanguai-demo"; "X-Admin-Token" = $adminToken }
+            -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef"; "X-Admin-Token" = $adminToken }
           $hasModelSource = $false
           foreach ($s in @($models.sources)) {
             # 打码后的 key 为空 / 只含 * 都算没配（管理员没填真 key 时网关不会真发请求）。

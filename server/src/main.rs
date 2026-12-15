@@ -1396,7 +1396,7 @@ impl AdminApp {
             kit::form_label(ui, "本机对外地址备忘（Tailscale 100.x / 局域网 IP）");
             kit::form_input(ui, &mut self.advertise_addr, "例如 100.88.12.34", fw);
             kit::form_label(ui, "应用 Token（X-App-Token，三端一致）");
-            kit::form_input(ui, &mut self.token, "sanguai-demo", fw);
+            kit::form_input(ui, &mut self.token, "首开随机生成，见启动日志", fw);
             let now = ui.input(|i| i.time);
             if kit::save_button(ui, "保存地址与 Token", "已保存 ✓", self.fb_platform.just_saved(now), kit::C_TEAL) {
                 self.save_platform(now);

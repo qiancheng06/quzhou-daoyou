@@ -130,6 +130,7 @@
 | POST | `/support/{session_id}/close` | **需客服 token**：结束会话 `→ closed` | `SupportSessionView` |
 | GET | `/visitor/messages?session_key=&after=` | 游客端增量拉取人工回复 | `VisitorMessagesResponse` |
 | GET | `/quota?shop_id=` | 按调用身份返回：游客/商家 → `VisitorQuotaView`（只有 `remaining`）；带客服 token → `QuotaView`。**额度按店记**，`shop_id` 缺省 = 未绑定店铺那一格 | `VisitorQuotaView` / `QuotaView` |
+| POST | `/merchant/token` | **仅 `X-App-Token`**（P1-1）：为指定店铺签发绑定的商家 token（幂等：同店重复签发返回同一个），之后商家数据面接口都要求 `X-Merchant-Token` 与本店绑定 | `{token}` |
 | GET | `/merchant/quota?shop_id=` | 商家端顶部额度（套餐名 + 剩余 / 已用 / 总额）；按 `shop_id` 取本店那一格 | `MerchantQuotaView` |
 | GET / PUT | `/merchant/shops/{shop_id}/monster` | 本店值班小妖配置：读回 / 换一只（写回店铺聚合） | `MerchantMonsterView` |
 | GET / POST | `/merchant/shops/{shop_id}/session` | 本店会话状态 / 点「转人工」（`bot → waiting_human`） | `MerchantSessionView` |

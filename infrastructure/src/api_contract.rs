@@ -240,6 +240,10 @@ pub struct HandoffRequest {
     pub channel: Option<String>,
     /// 触发原因（简短枚举，不放聊天原文）
     pub reason: Option<String>,
+    /// 匿名访客标识（P1-6 空守卫）：会话首次登记需要，缺失 → 400。
+    /// 与 `/v1/support/request` 同口径。
+    #[serde(default)]
+    pub visitor_pseudo: Option<String>,
     /// 客户端发起时刻（UTC 毫秒），服务端补记埋点时用。
     #[serde(default)]
     pub client_ts: Option<i64>,

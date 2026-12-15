@@ -22,7 +22,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// 与 boot() 注入的 SANXIAOYAO_APP_TOKEN 一致（P1-2：服务端 token 不再写死）。
-const APP_TOKEN: &str = "sanguai-demo";
+const APP_TOKEN: &str = "ci-sanguai-demo-0123456789abcdef";
 
 fn server_exe() -> String {
     match std::env::var("SANGUAI_CHAIN_SERVER_EXE") {
@@ -81,7 +81,7 @@ fn boot(exe: &str, data_dir: &std::path::Path, port: u16, log: &std::path::Path)
         .env("SANXIAOYAO_DATA_DIR", data_dir)
         // P0-8/P1-2：客服口令与应用 token 不再写死，测试统一走环境变量注入。
         .env("SANXIAOYAO_SUPPORT_PASSWORD", "sanxiao123")
-        .env("SANXIAOYAO_APP_TOKEN", "sanguai-demo")
+        .env("SANXIAOYAO_APP_TOKEN", "ci-sanguai-demo-0123456789abcdef")
         // `cargo test` 会给**测试进程**设 `LD_LIBRARY_PATH=target/debug/deps`，
         // 子进程会继承它，于是分发包里的 exe 去加载 debug 版 `libsanguai_*.so`，
         // 和 release 版二进制混搭后起不来（CI 上表现为「60 秒没就绪」且日志为空）。
@@ -292,7 +292,8 @@ fn state_survives_real_process_restart_on_same_data_dir() {
         serde_json::json!({
             "session_id": session_key,
             "shop_id": shop_id,
-            "reason": "user_request"
+            "reason": "user_request",
+            "visitor_pseudo": "pseudo-restart-a"
         }),
     );
     assert_eq!(st, 200, "建工单失败：{ticket}");

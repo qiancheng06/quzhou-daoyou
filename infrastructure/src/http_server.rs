@@ -218,6 +218,16 @@ async fn request_handoff(
             "转人工需要 session_id 和 shop_id".to_string(),
         ));
     }
+    // P1-6 空守卫：匿名访客标识必填——会话不存在、首次登记时
+    // `request_human` 靠它展示与去重，空白会在状态机层被拒（400），
+    // 这里前置拦截给出更明确的报错口径。
+    let visitor_pseudo = req.visitor_pseudo.clone().unwrap_or_default();
+    if visitor_pseudo.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "转人工需要 visitor_pseudo".to_string(),
+        ));
+    }
     let client_ts = req.client_ts.unwrap_or_else(now_ms);
     // P1-11：单轨工单。/v1/handoffs 与 /v1/support/request 共用 SupportStore
     // 这一个状态机：会话已存在（含已是 waiting_human/human）就复用它的
@@ -230,8 +240,9 @@ async fn request_handoff(
             let support = st.support.clone();
             let sid = session_id.clone();
             let shop = shop_id.clone();
+            let pseudo = visitor_pseudo.clone();
             tokio::task::spawn_blocking(move || {
-                support.request_human(&sid, &shop, "", "")
+                support.request_human(&sid, &shop, &pseudo, "")
             })
             .await
             .unwrap_or_else(|e| {
@@ -2022,10 +2033,11 @@ async fn merchant_monster_get(
             })
             .into_response()
         }
-        // P1-4：类型化错误——404/400/500 由 StoreError 决定，不再嗅探文案。
+        // P1-4：类型化错误——404/400/500 由 StoreError 决定，不再嗅探文案；
+        // 错误码也按状态码映射（400→40001、404→40004…），无效入参不再误报 50002。
         Err(err) => api_err(ApiError::new(
             err.http_status(),
-            crate::api_contract::code::STORAGE,
+            crate::api_contract::code::from_status(err.http_status()),
             err.message,
         )),
     }
@@ -2058,9 +2070,10 @@ async fn merchant_monster_put(
             })
             .into_response()
         }
+        // 同 P1-4 口径：错误码随状态码走，「不认识的小妖」是 40001 而非 50002。
         Err(err) => api_err(ApiError::new(
             err.http_status(),
-            crate::api_contract::code::STORAGE,
+            crate::api_contract::code::from_status(err.http_status()),
             err.message,
         )),
     }

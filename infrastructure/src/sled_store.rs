@@ -109,7 +109,10 @@ impl SledPlatformStore {
         // 启动日志与 UI 显示（后台界面本来就展示），不靠猜默认值。
         let env_token = std::env::var("SANXIAOYAO_APP_TOKEN").ok();
         let token = match env_token.as_deref() {
-            Some(t) if t.chars().count() >= 16 => t.to_string(),
+            // P1-2：注入 token 至少 128 bit 熵（32 hex）才算「强凭据」；
+            // 12 字符演示值（如 CI 的 sanguai-demo）不再豁免——那正是
+            // 评审说的「生产默认弱凭据」。CI 测试注入值已同步加长。
+            Some(t) if t.chars().count() >= 32 => t.to_string(),
             _ => {
                 // 环境变量没设（或太短不安全）→ 随机 token，并打一次性日志。
                 let t = crate::support::rand_hex(16);

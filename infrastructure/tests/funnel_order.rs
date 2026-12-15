@@ -56,7 +56,7 @@ fn tmp_dir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
     // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
-    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "ci-sanguai-demo-0123456789abcdef");
     d
 }
 
@@ -284,7 +284,8 @@ fn funnel_steps_share_one_session_id_and_restore_in_order() {
             "shop_id": SHOP,
             "channel": "visitor",
             "reason": "user_request",
-            "client_ts": ts_request_handoff
+            "client_ts": ts_request_handoff,
+            "visitor_pseudo": "pseudo-order-a"
         }),
     );
     assert_eq!(s, 200, "{v}");

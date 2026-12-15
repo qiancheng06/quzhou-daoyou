@@ -47,7 +47,7 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
     // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
-    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "ci-sanguai-demo-0123456789abcdef");
     d
 }
 
@@ -256,7 +256,8 @@ fn handoff_roundtrip_and_events_ingest() {
             "session_id": "sess-1",
             "shop_id": "shop-1",
             "channel": "visitor",
-            "reason": "user_request"
+            "reason": "user_request",
+            "visitor_pseudo": "pseudo-handoff-1"
         }),
     );
     assert_eq!(s, 200, "{t}");
