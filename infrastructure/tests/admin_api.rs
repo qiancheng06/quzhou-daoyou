@@ -170,7 +170,7 @@ fn req_merchant(
     mch: &str,
     body: Option<serde_json::Value>,
 ) -> (u16, serde_json::Value) {
-    let mut r = match method {
+    let r = match method {
         "GET" => ureq::get(url),
         "POST" => ureq::post(url),
         "PUT" => ureq::put(url),

@@ -160,6 +160,8 @@ impl SupportApp {
         let conn = ConnConfig {
             base_url: self.base_url.trim().to_string(),
             token: self.app_token.trim().to_string(),
+            // 客服端不走商家数据面，无商家 token（P1-1 字段补齐）。
+            merchant_token: None,
         };
         SupportClient::new(&conn).with_support_token(self.support_token.clone())
     }
@@ -357,6 +359,8 @@ impl eframe::App for SupportApp {
                             let conn = ConnConfig {
                                 base_url: self.base_url.trim().to_string(),
                                 token: self.app_token.trim().to_string(),
+                                // 客服端无商家 token（P1-1 字段补齐）。
+                                merchant_token: None,
                             };
                             t.set_upload(tel, &conn.base_url, &conn.token);
                         }
@@ -448,6 +452,8 @@ impl SupportApp {
                     let conn = ConnConfig {
                         base_url: self.base_url.trim().to_string(),
                         token: self.app_token.trim().to_string(),
+                        // 客服端无商家 token（P1-1 字段补齐）。
+                        merchant_token: None,
                     };
                     self.store.put("conn", &conn);
                     self.conn_status = "连接配置已保存。".to_string();

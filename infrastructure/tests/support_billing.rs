@@ -664,14 +664,8 @@ fn pending_list_shape_is_stable() {
 // 计费存储）→ 换小妖并读回 → 问一句生成自动回复 → 商家端看得到自动回复 →
 // 转人工（bot → waiting_human）→ 人工回复（waiting_human → human，首次回复自动接单）
 // → 商家端与客服端看到**同一份**会话状态。
-
-fn put(addr: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
-    do_read(
-        ureq::put(&format!("http://{addr}{path}"))
-            .set("X-App-Token", DEFAULT_TOKEN)
-            .send_json(body),
-    )
-}
+// （原先还有一个无鉴权的 `put` 辅助函数，测试改走 `put_merchant` 后再无人调用，
+//  按评审「清零 warning」口径删除。）
 
 /// 无商家 token 打商家数据面：应被 401（P1-1：只有应用 token 进不来）。
 #[test]
@@ -942,6 +936,9 @@ fn quota_is_isolated_between_shops() {
         shop_a, shop_b,
         "两家店必须拿到不同的 id，否则这条用例证明不了「跨店隔离」"
     );
+    // P1-1：商家数据面按店绑 token，先给两家各签一份。
+    let tok_a = merchant_token(&srv.addr, &shop_a);
+    let tok_b = merchant_token(&srv.addr, &shop_b);
 
     // A 店连着提问，直到额度用完（演示套餐每店 20 次）。
     let mut a_ok = 0;

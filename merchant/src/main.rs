@@ -283,7 +283,7 @@ impl MerchantApp {
         if self.store.get::<String>(&key).is_some() {
             return;
         }
-        let mut client = self.client();
+        let client = self.client();
         match client.merchant_token_issue(id) {
             Ok(token) => {
                 let _ = self.store.put(&key, &token);
@@ -1525,6 +1525,9 @@ impl MerchantApp {
             let conn = ConnConfig {
                 base_url: self.base_url.trim().to_string(),
                 token: self.token.trim().to_string(),
+                // P1-1：商家 token 按店单独存（merchant_token:shop:{id}），
+                // 连接配置里不写死，client() 会在绑定后注入。
+                merchant_token: None,
             };
             self.store.put("conn", &conn);
             applog::info(
@@ -1573,6 +1576,9 @@ impl MerchantApp {
             let conn = ConnConfig {
                 base_url: self.base_url.trim().to_string(),
                 token: self.token.trim().to_string(),
+                // P1-1：商家 token 按店单独存（merchant_token:shop:{id}），
+                // 连接配置里不写死，client() 会在绑定后注入。
+                merchant_token: None,
             };
             match prefs::save("merchant", &self.prefs) {
                 Ok(p) => applog::info("配置", format!("设置已保存 {}", p.display())),

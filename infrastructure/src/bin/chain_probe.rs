@@ -37,6 +37,8 @@ fn conn(base_url: &str) -> ConnConfig {
     ConnConfig {
         base_url: base_url.trim_end_matches('/').to_string(),
         token,
+        // 游客端探测链路不涉及商家数据面，不需要商家 token（P1-1 字段补齐）。
+        merchant_token: None,
     }
 }
 
