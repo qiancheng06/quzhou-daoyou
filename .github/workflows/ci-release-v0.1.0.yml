@@ -1,0 +1,47 @@
+name: CI Release v0.1.0
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -ex
+          gh api repos/monikalnbo/quzhou-daoyou/actions/artifacts/16855462786/zip > a.zip
+          gh api repos/monikalnbo/quzhou-daoyou/actions/artifacts/16855392861/zip > b.zip
+          gh api repos/monikalnbo/quzhou-daoyou/actions/artifacts/16856446263/zip > l.zip
+      - name: Repack
+        run: |
+          set -ex
+          unzip -q a.zip -d a
+          unzip -q b.zip -d b
+          unzip -q l.zip -d l
+          # strip CI runtime residue
+          rm -rf b/server/logs b/server/data
+          rm -rf a/server/logs a/server/data
+          (cd a && zip -qr ../SanXiaoYao-Windows-A-v0.1.0.zip .)
+          (cd b && zip -qr ../SanXiaoYao-Windows-B-v0.1.0.zip .)
+          (cd l && tar czf ../SanXiaoYao-Linux-v0.1.0.tar.gz .)
+          sha256sum SanXiaoYao-*.zip SanXiaoYao-Linux-*.tar.gz | tee sha256.txt
+      - name: Create release and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -ex
+          gh release view v0.1.0 --repo monikalnbo/quzhou-daoyou || \
+            gh release create v0.1.0 --repo monikalnbo/quzhou-daoyou \
+              --title "三小妖上岗 · 第一批次（缺陷修复完成版）" \
+              --notes "45 条评审缺陷 44 条落地修复，P2-7 CORS 判定不适用；cargo check/test 全绿；三条云端构建全绿（提交 96464a7）。Windows 包：exe 与 dll 同目录即可运行，visitor 另带 rime.dll（内嵌输入法）；Linux 包为 .so + rpath。"
+          gh release upload v0.1.0 \
+            SanXiaoYao-Windows-A-v0.1.0.zip \
+            SanXiaoYao-Windows-B-v0.1.0.zip \
+            SanXiaoYao-Linux-v0.1.0.tar.gz \
+            sha256.txt --clobber --repo monikalnbo/quzhou-daoyou
