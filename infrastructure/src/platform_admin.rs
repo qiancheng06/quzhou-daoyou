@@ -13,12 +13,11 @@
 //! 每次变更先落盘、成功后才替换内存值。
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::api_contract::{code, ApiError};
-use crate::support::{hash_password, new_salt, verify_password};
+use crate::support::{hash_password, rand_hex, verify_password};
 
 /// 管理员登录有效期（演示口径：8 小时）。
 pub const ADMIN_TOKEN_TTL_MS: i64 = 8 * 60 * 60 * 1000;
@@ -391,7 +390,20 @@ impl PlatformAdmin {
 
     /// 磁盘版：读回上次配置；首次启动按「环境变量 → 同目录密码文件 → 演示默认」播种。
     pub fn open(path: std::path::PathBuf, seed_password: Option<String>) -> Arc<Self> {
-        let db = sled::open(path).ok();
+        // P1-17：打开平台库失败不能静默降级成「内存 + 重播种」——那会绕过
+        // 已有配置与审计记录，用户还以为在旧数据上操作。打错误日志并继续
+        // 以内存模式跑（磁盘坏了界面还能起来），但启动日志里必须看得见原因。
+        let db = sled::open(path.clone()).map_err(|e| {
+            crate::applog::error(
+                "后台",
+                format!(
+                    "平台配置库打开失败，退化为内存模式（改动不落盘）：{}（路径 {:?}）",
+                    e, path
+                ),
+            );
+            e
+        });
+        let db = db.ok();
         let mut cfg = db
             .as_ref()
             .and_then(|d| d.get("admin_config").ok().flatten())
@@ -414,7 +426,11 @@ impl PlatformAdmin {
             }),
             db,
         });
-        let _ = store.persist();
+        // P1-18：初始化补默认值后的首次落盘失败要留痕（下次启动还会再补，
+        // 但知道磁盘出了问题很重要，尤其这里是内存降级模式）。
+        if let Err(e) = store.persist() {
+            crate::applog::error("后台", format!("初始配置落盘失败：{}", e.message));
+        }
         store
     }
 
@@ -472,7 +488,11 @@ impl PlatformAdmin {
             let drop = next.audit.len() - AUDIT_CAP;
             next.audit.drain(0..drop);
         }
-        // 先写盘（用 next），成功后才替换内存。
+        // 锁内先把内存推到新状态（含本次审计），再放锁、锁外落盘。
+        std::mem::swap(&mut g.cfg, &mut next);
+        drop(g);
+        // P1-16：写盘移出锁外（reap_offline 范式）——sled insert+flush
+        // （fsync 级延迟）持锁执行会把所有后台写操作串行化并阻塞调用线程。
         if let Some(db) = &self.db {
             let bytes = serde_json::to_vec(&next)
                 .map_err(|e| ApiError::internal(format!("后台配置序列化失败：{e}")))?;
@@ -481,7 +501,6 @@ impl PlatformAdmin {
             db.flush()
                 .map_err(|e| ApiError::internal(format!("后台配置刷盘失败：{e}")))?;
         }
-        g.cfg = next;
         Ok(out)
     }
 
@@ -974,15 +993,8 @@ fn read_password_file() -> Option<String> {
 }
 
 fn random_token() -> String {
-    let salt = new_salt();
-    let mut h = Sha256::new();
-    h.update(salt.as_bytes());
-    h.update(now_ms().to_le_bytes());
-    h.update(std::process::id().to_le_bytes());
-    h.finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    // P0-7：token 直接取自操作系统 CSPRNG（32 字节 = 64 hex）。
+    crate::support::rand_hex(32)
 }
 
 #[cfg(test)]

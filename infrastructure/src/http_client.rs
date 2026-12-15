@@ -17,6 +17,9 @@ use std::time::Duration;
 pub struct HttpBackendClient {
     base: String,
     token: String,
+    /// P1-1：商家数据面独立 token（X-Merchant-Token）。
+    /// 没有它（未签发/未保存）时商家数据接口会被后台 401——不静默降级。
+    merchant_token: Option<String>,
 }
 
 impl HttpBackendClient {
@@ -24,7 +27,28 @@ impl HttpBackendClient {
         Self {
             base: conn.base_url.trim_end_matches('/').to_string(),
             token: conn.token.clone(),
+            merchant_token: conn.merchant_token.clone().filter(|t| !t.trim().is_empty()),
         }
+    }
+
+    /// P1-1：登录/绑定后写入商家 token（本地保存由调用方负责）。
+    pub fn set_merchant_token(&mut self, token: &str) {
+        let t = token.trim();
+        self.merchant_token = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+
+    /// P1-1：向后台为指定店铺签发商家 token（幂等，同店返回同一个）。
+    pub fn merchant_token_issue(&self, shop_id: &str) -> Result<String, String> {
+        #[derive(serde::Serialize)]
+        struct Req<'a> {
+            shop_id: &'a str,
+        }
+        #[derive(serde::Deserialize)]
+        struct View {
+            token: String,
+        }
+        let v: View = self.post("/v1/merchant/token", &Req { shop_id })?;
+        Ok(v.token)
     }
 
     fn agent(&self) -> ureq::Agent {
@@ -330,12 +354,70 @@ impl HttpBackendClient {
     }
 
     // ---------------- 商家上下文（旁路：单商家自营） ----------------
+    // P1-1：商家数据面全部带 X-Merchant-Token（与本店绑定的独立 token）。
+
+    /// 商家请求的前置检查：没有商家 token 直接报错（不静默发一个必 401 的请求）。
+    fn merchant_token(&self) -> Result<String, String> {
+        self.merchant_token
+            .clone()
+            .ok_or_else(|| "商家 token 未设置：请先登录或绑定店铺".to_string())
+    }
+
+    fn get_merchant<T: for<'de> serde::Deserialize<'de>>(&self, path: &str) -> Result<T, String> {
+        let url = format!("{}{}", self.base, path);
+        let v: serde_json::Value = self
+            .agent()
+            .get(&url)
+            .set("X-App-Token", &self.token)
+            .set("X-Merchant-Token", &self.merchant_token()?)
+            .call()
+            .map_err(Self::err_text)?
+            .into_json()
+            .map_err(|e| format!("响应解析失败：{e}"))?;
+        Self::decode(v)
+    }
+
+    fn post_merchant<B: serde::Serialize, T: for<'de> serde::Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        let url = format!("{}{}", self.base, path);
+        let v: serde_json::Value = self
+            .agent()
+            .post(&url)
+            .set("X-App-Token", &self.token)
+            .set("X-Merchant-Token", &self.merchant_token()?)
+            .send_json(serde_json::to_value(body).map_err(|e| e.to_string())?)
+            .map_err(Self::err_text)?
+            .into_json()
+            .map_err(|e| format!("响应解析失败：{e}"))?;
+        Self::decode(v)
+    }
+
+    fn put_merchant<B: serde::Serialize, T: for<'de> serde::Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        let url = format!("{}{}", self.base, path);
+        let v: serde_json::Value = self
+            .agent()
+            .request("PUT", &url)
+            .set("X-App-Token", &self.token)
+            .set("X-Merchant-Token", &self.merchant_token()?)
+            .send_json(serde_json::to_value(body).map_err(|e| e.to_string())?)
+            .map_err(Self::err_text)?
+            .into_json()
+            .map_err(|e| format!("响应解析失败：{e}"))?;
+        Self::decode(v)
+    }
 
     /// 商家端顶部额度：套餐名 + 剩余 / 已用 / 总额（全部来自后台，前端不硬编码）。
     ///
     /// 额度按店记，必须带本店 `shop_id`，否则看到的会是「未绑定」那一格。
     pub fn merchant_quota(&self, shop_id: &str) -> Result<crate::api_contract::MerchantQuotaView, String> {
-        self.get(&format!("/v1/merchant/quota?shop_id={shop_id}"))
+        self.get_merchant(&format!("/v1/merchant/quota?shop_id={shop_id}"))
     }
 
     /// 本店小妖配置（当前值班小妖 + 全量候选）。
@@ -343,7 +425,7 @@ impl HttpBackendClient {
         &self,
         shop_id: &str,
     ) -> Result<crate::api_contract::MerchantMonsterView, String> {
-        self.get(&format!("/v1/merchant/shops/{shop_id}/monster"))
+        self.get_merchant(&format!("/v1/merchant/shops/{shop_id}/monster"))
     }
 
     /// 换本店值班小妖（写回后台店铺聚合）。
@@ -355,7 +437,7 @@ impl HttpBackendClient {
         let req = crate::api_contract::MonsterSelectRequest {
             monster: monster.to_string(),
         };
-        self.put(&format!("/v1/merchant/shops/{shop_id}/monster"), &req)
+        self.put_merchant(&format!("/v1/merchant/shops/{shop_id}/monster"), &req)
     }
 
     /// 本店当前会话状态（自动回复中 / 转人工中 / 人工回复中）。
@@ -363,7 +445,7 @@ impl HttpBackendClient {
         &self,
         shop_id: &str,
     ) -> Result<crate::api_contract::MerchantSessionView, String> {
-        self.get(&format!("/v1/merchant/shops/{shop_id}/session"))
+        self.get_merchant(&format!("/v1/merchant/shops/{shop_id}/session"))
     }
 
     /// 商家点「转人工」：`bot → waiting_human`。
@@ -382,7 +464,7 @@ impl HttpBackendClient {
                     .unwrap_or(0),
             ),
         };
-        self.post(&format!("/v1/merchant/shops/{shop_id}/session"), &req)
+        self.post_merchant(&format!("/v1/merchant/shops/{shop_id}/session"), &req)
     }
 
     /// 商家人工回复（首次回复即接单，之后追加）。
@@ -394,7 +476,7 @@ impl HttpBackendClient {
         let req = crate::api_contract::MerchantReplyRequest {
             text: text.to_string(),
         };
-        self.post(&format!("/v1/merchant/shops/{shop_id}/reply"), &req)
+        self.post_merchant(&format!("/v1/merchant/shops/{shop_id}/reply"), &req)
     }
 
     /// 本店自动回复记录（游客问 + 小妖答），最近优先。
@@ -403,7 +485,7 @@ impl HttpBackendClient {
         shop_id: &str,
         limit: usize,
     ) -> Result<Vec<sanguai_domain::ConsultationRecord>, String> {
-        self.get(&format!(
+        self.get_merchant(&format!(
             "/v1/merchant/shops/{shop_id}/auto-replies?limit={limit}"
         ))
     }

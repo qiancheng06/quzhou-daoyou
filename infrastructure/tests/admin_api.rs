@@ -33,6 +33,9 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&d).unwrap();
+    // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
+    // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
     d
 }
 
@@ -146,6 +149,51 @@ fn login(base: &str) -> String {
 
 fn data(v: &serde_json::Value) -> &serde_json::Value {
     &v["data"]
+}
+
+/// P1-1：为本店签发商家 token（商家数据面要求 X-Merchant-Token）。
+fn mch_token(base: &str, shop_id: &str) -> String {
+    let (code, v) = req(
+        "POST",
+        &format!("{base}/v1/merchant/token"),
+        None,
+        Some(serde_json::json!({ "shop_id": shop_id })),
+    );
+    assert_eq!(code, 200, "商家 token 签发失败：{v}");
+    data(&v)["token"].as_str().expect("没有 token").to_string()
+}
+
+/// 带商家 token 的请求。
+fn req_merchant(
+    method: &str,
+    url: &str,
+    mch: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let mut r = match method {
+        "GET" => ureq::get(url),
+        "POST" => ureq::post(url),
+        "PUT" => ureq::put(url),
+        other => panic!("不支持的方法 {other}"),
+    }
+    .set("X-App-Token", APP_TOKEN)
+    .set("X-Merchant-Token", mch);
+    let resp = match body {
+        Some(b) => r.send_json(b),
+        None => r.call(),
+    };
+    match resp {
+        Ok(resp) => {
+            let status = resp.status();
+            let v: serde_json::Value = resp.into_json().unwrap_or(serde_json::Value::Null);
+            (status, v)
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let v: serde_json::Value = resp.into_json().unwrap_or(serde_json::Value::Null);
+            (code, v)
+        }
+        Err(e) => panic!("请求失败 {url}：{e}"),
+    }
 }
 
 #[test]
@@ -280,11 +328,12 @@ fn quota_edit_visible_to_merchant() {
     );
     assert_eq!(code, 200, "改额度失败：{v}");
 
-    // 商家端拉额度（只带应用 token + 本店 id）应看到同样的数字
-    let (code, v) = req(
+    // 商家端拉额度（应用 token + 本店商家 token）应看到同样的数字
+    let mch_a = mch_token(&ctx.base, "techang");
+    let (code, v) = req_merchant(
         "GET",
         &format!("{}/v1/merchant/quota?shop_id=techang", ctx.base),
-        None,
+        &mch_a,
         None,
     );
     assert_eq!(code, 200, "商家拉额度失败：{v}");
@@ -294,10 +343,11 @@ fn quota_edit_visible_to_merchant() {
     assert_eq!(d["quota_remaining"], 6);
 
     // 别家店看自己的：已用还是 0，但套餐总量是同一份（平台级）。
-    let (code, v) = req(
+    let mch_b = mch_token(&ctx.base, "minsu");
+    let (code, v) = req_merchant(
         "GET",
         &format!("{}/v1/merchant/quota?shop_id=minsu", ctx.base),
-        None,
+        &mch_b,
         None,
     );
     assert_eq!(code, 200, "别家拉额度失败：{v}");
@@ -346,10 +396,11 @@ fn persona_rename_visible_to_merchant() {
     assert_eq!(code, 200, "保存人设失败：{v}");
 
     // 商家端读小妖配置：options 里的展示名应来自后台人设
-    let (code, v) = req(
+    let mch = mch_token(&ctx.base, "techang");
+    let (code, v) = req_merchant(
         "GET",
         &format!("{}/v1/merchant/shops/techang/monster", ctx.base),
-        None,
+        &mch,
         None,
     );
     assert_eq!(code, 200, "商家读小妖配置失败：{v}");

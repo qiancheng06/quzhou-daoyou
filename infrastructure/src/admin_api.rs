@@ -69,15 +69,10 @@ fn st_trim(s: &str) -> String {
     s.trim().to_string()
 }
 
-/// 取出中间件写入的调用者（理论上一定存在）。
-fn caller(req: &Request<axum::body::Body>) -> AdminCaller {
-    req.extensions()
-        .get::<AdminCaller>()
-        .cloned()
-        .unwrap_or(AdminCaller {
-            name: "admin".to_string(),
-            is_admin: true,
-        })
+/// 取出中间件写入的调用者。P0-2：**fail-closed**——中间件没写入时
+/// 返回 `None`，调用方按未认证（401）处理，绝不再默认成 admin。
+fn caller(req: &Request<axum::body::Body>) -> Option<AdminCaller> {
+    req.extensions().get::<AdminCaller>().cloned()
 }
 
 /// 后台管理路由（挂在 `admin_or_support_auth` 中间件下）。
@@ -124,9 +119,30 @@ fn trace_query_of(uri: &axum::http::Uri) -> crate::trace::TraceQuery {
                 "failed" | "failed_only" => {
                     q.failed_only = Some(matches!(v.as_str(), "1" | "true" | "yes"))
                 }
-                "since_ms" => q.since_ms = v.parse().ok(),
-                "until_ms" => q.until_ms = v.parse().ok(),
-                "limit" => q.limit = v.parse().ok(),
+                // P2-9：解析失败静默忽略 = 「传错当无过滤」，调用方拿全量
+                // 数据还以为过滤生效了。统一策略：数字参数解析失败记 warn
+                // 日志（保留无过滤的宽容语义，但留下线索），limit 无论如何
+                // clamp 到与 trace.rs 同一口径（1..=1000）。
+                "since_ms" => {
+                    q.since_ms = v.parse().ok();
+                    if q.since_ms.is_none() {
+                        crate::applog::warn("后台", format!("traces since_ms 非数字，已忽略：{v}"));
+                    }
+                }
+                "until_ms" => {
+                    q.until_ms = v.parse().ok();
+                    if q.until_ms.is_none() {
+                        crate::applog::warn("后台", format!("traces until_ms 非数字，已忽略：{v}"));
+                    }
+                }
+                "limit" => {
+                    match v.parse::<usize>() {
+                        Ok(n) => q.limit = Some(n.clamp(1, 1000)),
+                        Err(_) => {
+                            crate::applog::warn("后台", format!("traces limit 非数字，已忽略：{v}"))
+                        }
+                    }
+                }
                 "archive" => q.archive = Some(matches!(v.as_str(), "1" | "true" | "yes")),
                 "min_level" | "level" => q.min_level = Some(v),
                 _ => {}
@@ -199,11 +215,9 @@ async fn admin_traces_list(State(st): State<ServerState>, uri: axum::http::Uri) 
 async fn admin_traces_get(State(st): State<ServerState>, Path(trace_id): Path<String>) -> Response {
     match st.traces.get(&trace_id) {
         Some(rec) => Json(rec).into_response(),
-        None => (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"code": 40401, "message": "trace 不存在"})),
-        )
-            .into_response(),
+        // P2-13：与其他后台 404 同口径——走 api_err 的 `{code,message,data,request_id}`
+        // 统一外壳（status 404 / code 40401 不变），不再手拼裸 `{code,message}`。
+        None => api_err(ApiError::not_found(code::NOT_FOUND, "trace 不存在")),
     }
 }
 
@@ -247,7 +261,14 @@ async fn admin_traces_config_put(
     State(st): State<ServerState>,
     req: Request<axum::body::Body>,
 ) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let cfg = match read_json::<crate::trace::TraceConfig>(req).await {
         Ok(v) => v,
         Err(e) => return api_err(e),
@@ -278,13 +299,25 @@ async fn admin_logs_list(State(_st): State<ServerState>, uri: axum::http::Uri) -
                 "level" | "min_level" => f.min_level = v,
                 "q" | "kw" => f.q = v,
                 "trace_id" => f.trace_id = v,
-                "since_ms" => f.since_ms = v.parse().ok(),
-                "until_ms" => f.until_ms = v.parse().ok(),
-                "limit" => {
-                    if let Ok(n) = v.parse::<usize>() {
-                        f.limit = n.clamp(1, 5000);
+                // P2-9：非数字参数记录告警后忽略，limit 维持文档上限（默认 500，上限 5000）。
+                "since_ms" => {
+                    f.since_ms = v.parse().ok();
+                    if f.since_ms.is_none() {
+                        crate::applog::warn("后台", format!("logs since_ms 非数字，已忽略：{v}"));
                     }
                 }
+                "until_ms" => {
+                    f.until_ms = v.parse().ok();
+                    if f.until_ms.is_none() {
+                        crate::applog::warn("后台", format!("logs until_ms 非数字，已忽略：{v}"));
+                    }
+                }
+                "limit" => match v.parse::<usize>() {
+                    Ok(n) => f.limit = n.clamp(1, 5000),
+                    Err(_) => {
+                        crate::applog::warn("后台", format!("logs limit 非数字，已忽略：{v}"));
+                    }
+                },
                 _ => {}
             }
         }
@@ -420,7 +453,10 @@ pub async fn admin_login(
 }
 
 async fn admin_session(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
     let ends = st
         .admin
         .sources()
@@ -458,7 +494,14 @@ async fn admin_password(
     State(st): State<ServerState>,
     req: Request<axum::body::Body>,
 ) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<AdminPasswordRequest>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -487,7 +530,14 @@ struct SourcesBody {
 }
 
 async fn admin_models_put(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<SourcesBody>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -517,7 +567,14 @@ struct ImportBody {
 }
 
 async fn admin_models_import(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<ImportBody>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -537,7 +594,14 @@ async fn admin_routing_get(State(st): State<ServerState>) -> Response {
 }
 
 async fn admin_routing_put(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<crate::platform_admin::RoutingConfig>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -562,7 +626,14 @@ struct PersonasBody {
 }
 
 async fn admin_personas_put(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<PersonasBody>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -582,7 +653,14 @@ async fn admin_endpoints_get(State(st): State<ServerState>) -> Response {
 }
 
 async fn admin_endpoints_put(State(st): State<ServerState>, req: Request<axum::body::Body>) -> Response {
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<crate::platform_admin::EndpointConfig>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -636,7 +714,14 @@ async fn admin_quota_put(
     req: Request<axum::body::Body>,
 ) -> Response {
     let shop = q.shop_id.as_deref().unwrap_or(UNBOUND_SHOP).to_string();
-    let c = caller(&req);
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改后台配置。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
     let body = match read_json::<AdminQuotaRequest>(req).await {
         Ok(b) => b,
         Err(e) => return api_err(e),
@@ -656,7 +741,9 @@ async fn admin_quota_put(
         }
     }
     if let Some(used) = body.quota_used {
-        let used = used as u64;
+        // P1-15：`AdminQuotaRequest.quota_used` 是 u32（非负由类型保证），
+        // 显式提升为 u64 写入，杜绝任何隐式窄化 / 回绕。
+        let used = u64::from(used);
         // 已用是按店的：`?shop_id=` 改哪家就是哪家，不带就是未绑定那一格。
         match st.billing.set_quota_used(&shop, used) {
             Ok(()) => detail.push(format!("店铺「{}」已用改为 {used}", shop_label(&shop))),
@@ -665,7 +752,7 @@ async fn admin_quota_put(
     }
     if let Some(plan_id) = &body.plan_id {
         if body.quota_total.is_none() {
-            match st.billing.change_plan(plan_id) {
+            match st.billing.change_plan(&shop, plan_id) {
                 Ok(view) => detail.push(format!("当前套餐改为 {}", view.plan_id)),
                 Err(e) => return api_err(e),
             }

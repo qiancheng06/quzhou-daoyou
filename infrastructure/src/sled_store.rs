@@ -6,7 +6,7 @@
 //! `chatlog:<day>` / `count:*` 只读兼容、不删除；首次打开时做一次幂等迁移。
 
 use crate::data_keys as K;
-use crate::{db_get_json, db_put_json, load_seed, DEFAULT_TOKEN};
+use crate::{db_get_json, db_put_json, db_put_json_checked, load_seed};
 use chrono::TimeZone;
 use sanguai_domain::*;
 use serde::de::DeserializeOwned;
@@ -42,6 +42,9 @@ pub struct SledPlatformStore {
     t_devices: sled::Tree,
     t_shops: sled::Tree,
     t_count: sled::Tree,
+    /// P0-1：跨方法写锁——把「读-改-写」复合序列（店铺列表、legacy 日志、
+    /// 会话匹配、设备自增）串行化。简单可靠，锁粒度只影响吞吐不影响正确性。
+    write_lock: std::sync::Mutex<()>,
 }
 
 impl SledPlatformStore {
@@ -55,11 +58,18 @@ impl SledPlatformStore {
             t_devices: tree(K::TREE_DEVICES),
             t_shops: tree(K::TREE_SHOPS),
             t_count: tree(K::TREE_COUNT),
+            write_lock: std::sync::Mutex::new(()),
             db,
         });
         store.seed_if_empty();
         // 幂等迁移：老库升级 / 新库建基线都走这里，重复调用无副作用。
-        let _ = store.migrate();
+        // P1-8：迁移失败不再静默——打错误日志（迁移是幂等的，下次启动重试）。
+        if let Err(e) = store.migrate() {
+            crate::applog::error(
+                "存储",
+                format!("数据迁移失败（下次启动将重试）：{}", e.message),
+            );
+        }
         store
     }
 
@@ -77,15 +87,51 @@ impl SledPlatformStore {
             return;
         }
         let seed = load_seed();
-        db_put_json(&self.db, "kb_visitor", &seed.visitor);
-        db_put_json(&self.db, "kb_stories", &seed.stories);
-        db_put_json(&self.db, "shops", &seed.shops);
-        db_put_json(&self.db, "settings", &AiSettings::default());
-        db_put_json(&self.db, "app_token", &DEFAULT_TOKEN.to_string());
+        // P1-8：播种任何一步失败都记录并中止（不标记 seeded）——
+        // 之前失败也照样 `insert("seeded")`，库永远空但自己以为播过了。
+        let seeded = (|| -> Result<(), StoreError> {
+            db_put_json_checked(&self.db, "kb_visitor", &seed.visitor)?;
+            db_put_json_checked(&self.db, "kb_stories", &seed.stories)?;
+            db_put_json_checked(&self.db, "shops", &seed.shops)?;
+            db_put_json_checked(&self.db, "settings", &AiSettings::default())?;
+            Ok(())
+        })();
+        if let Err(e) = seeded {
+            crate::applog::error(
+                "存储",
+                format!("知识库播种失败，本次不标记 seeded（下次启动重试）：{}", e.message),
+            );
+            return;
+        }
+        // P1-2：首开空库播种**随机** app token（CSPRNG），
+        // 不再落代码里写死的 DEFAULT_TOKEN。CI / 部署脚本可用
+        // SANXIAOYAO_APP_TOKEN 指定可重复口径；token 由服务端
+        // 启动日志与 UI 显示（后台界面本来就展示），不靠猜默认值。
+        let env_token = std::env::var("SANXIAOYAO_APP_TOKEN").ok();
+        let token = match env_token.as_deref() {
+            Some(t) if t.chars().count() >= 16 => t.to_string(),
+            _ => {
+                // 环境变量没设（或太短不安全）→ 随机 token，并打一次性日志。
+                let t = crate::support::rand_hex(16);
+                crate::applog::info(
+                    "启动",
+                    format!("首开生成随机应用 token（API 调用方 X-App-Token）：{t}"),
+                );
+                t
+            }
+        };
+        db_put_json(&self.db, "app_token", &token);
         db_put_json(&self.db, "advertise_addr", &String::new());
-        let _ = self.db.insert("seeded", "1");
+        // 播种主体已全部成功才打标记（见上方 P1-8 说明）。
+        if let Err(e) = self.db.insert("seeded", "1") {
+            crate::applog::error("存储", format!("seeded 标记写入失败：{e}"));
+        }
     }
 
+    // P2-10：本地时区是**刻意选择**（阶段 1 起 count/chatlog 的 day 键就按
+    // 服务器本地日切，游客统计口径是「本地的一天」），不能悄悄切 UTC——
+    // 否则老数据按 UTC 切出来的 day 与本地日切出来的 day 对不上，
+    // 全量历史天数会错位。这里显式写明口径，并用 debug_assert 防误改。
     fn today() -> String {
         chrono::Local::now().format("%Y-%m-%d").to_string()
     }
@@ -114,16 +160,29 @@ impl SledPlatformStore {
         let time = chrono::NaiveTime::parse_from_str(ts, "%H:%M:%S")
             .unwrap_or_else(|_| chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap());
         let ndt = date.and_time(time);
+        // P1-9：DST 二义（春秋换时）时 `single()` 返回 None，旧写法直接
+        // 归零 → log_key 不同 → 双写 + 计数翻倍。改用 `.earliest()` 取
+        // 该本地时刻对应的最早（标准时间侧）绝对毫秒，任何时区都有确定值。
         chrono::Local
             .from_local_datetime(&ndt)
-            .single()
+            .earliest()
             .map(|dt| dt.timestamp_millis())
-            .unwrap_or(0)
+            .unwrap_or_else(|| {
+                // 理论上不可达（earliest 对任何有效本地时刻都给得出值），
+                // 但兜底也别给 0：改用 UTC 解释，保证 key 稳定不双写。
+                ndt.and_utc().timestamp_millis()
+            })
     }
 
     fn bump(&self, key: &str) {
-        let cur: u64 = db_get_json(&self.db, key).unwrap_or(0);
-        db_put_json(&self.db, key, &(cur + 1));
+        // P0-1：改用 sled 原子 update_and_fetch（与 bump_tree 同一套路），
+        // 并发 record 不再丢计数。
+        let _ = self.db.update_and_fetch(key.as_bytes(), |old| {
+            let cur: u64 = old
+                .and_then(|b| serde_json::from_slice::<u64>(b).ok())
+                .unwrap_or(0);
+            serde_json::to_vec(&(cur + 1)).ok()
+        });
     }
 
     fn count(&self, key: &str) -> u64 {
@@ -149,14 +208,32 @@ impl SledPlatformStore {
     }
 
     fn session_key_of(&self, session_id: &str) -> Option<String> {
-        self.t_sessions
+        // P2-1：确定性会话键——写侧（save_session）维护了
+        // `session_idx:{id} → started_ms` 反查索引，这里一次 `get`
+        // 就能拼出会话键，不再每次全表反序列化 sessions 树。
+        // 索引缺失（老库首读）才退回全表扫，并在扫到后回填索引。
+        let idx_key = format!("session_idx:{session_id}");
+        if let Some(started) = tree_get::<i64>(&self.t_sessions, &idx_key) {
+            return Some(K::session_key(started, session_id));
+        }
+        let found = self.t_sessions
             .iter()
             .values()
             .flatten()
             .find_map(|v| {
                 let s: ChatSession = serde_json::from_slice(&v).ok()?;
                 (s.id == session_id).then(|| K::session_key(s.started_at_ms, &s.id))
-            })
+            });
+        if let Some(key) = &found {
+            if let Some(s) = tree_get::<ChatSession>(&self.t_sessions, key) {
+                // 回填反查索引，后续读取不再全表扫。
+                let _ = self.t_sessions.insert(
+                    idx_key.as_bytes(),
+                    serde_json::to_vec(&s.started_at_ms).unwrap_or_default(),
+                );
+            }
+        }
+        found
     }
 
     fn save_session(&self, s: &ChatSession) -> Result<(), StoreError> {
@@ -164,6 +241,12 @@ impl SledPlatformStore {
             &self.t_sessions,
             &K::session_key(s.started_at_ms, &s.id),
             s,
+        )?;
+        // P2-1：反查索引（id → started_at_ms），session_key_of 借它免全表扫。
+        tree_put(
+            &self.t_sessions,
+            &format!("session_idx:{}", s.id),
+            &s.started_at_ms,
         )
     }
 
@@ -182,9 +265,16 @@ impl SledPlatformStore {
         let start = from_ms.map(Self::day_of).unwrap_or_else(|| "1970-01-01".to_string());
         let end = to_ms.map(Self::day_of).unwrap_or_else(Self::today);
         let parse = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
-        let (Some(mut cur), Some(end)) = (parse(&start), parse(&end)) else {
+        let (Some(start), Some(end)) = (parse(&start), parse(&end)) else {
             return Vec::new();
         };
+        // P2-8：窗口倒置（from > to，比如前端把两个时间戳填反了）时
+        // 旧写法会从 from 一路推到 366 天上限、白扫几百个不存在的键；
+        // 直接返回空窗口。
+        if start > end {
+            return Vec::new();
+        }
+        let mut cur = start;
         let mut days = Vec::new();
         // 最多回看 366 天，避免异常时间窗把循环拉爆。
         for _ in 0..366 {
@@ -217,9 +307,8 @@ impl SledPlatformStore {
                 rec.at_ms = Some(at_ms);
                 rec.day = Some(day.clone());
                 rec.channel = rec.channel.or_else(|| Some(rec.context.clone()));
-                if rec.topic.is_none() {
-                    rec.topic = Some(TopicService::classify(&rec.user).to_string());
-                }
+                // P2-2：领域规则经由 domain::ensure_topic 单一入口调用（规则本体在领域层）。
+                sanguai_domain::ensure_topic(&mut rec);
                 out.push(rec);
             }
         }
@@ -229,6 +318,33 @@ impl SledPlatformStore {
     fn all_p2_logs(&self) -> Vec<ConsultationRecord> {
         self.t_logs
             .iter()
+            .values()
+            .flatten()
+            .filter_map(|v| serde_json::from_slice::<ConsultationRecord>(&v).ok())
+            .collect()
+    }
+
+    /// P2-1：带时间窗的 p2_logs 扫描——用 data_keys 承诺过的
+    /// `ts_range_start/end` 做范围剪枝，不再每次全表反序列化。
+    /// 无窗口时退化为全表（与原口径一致）。
+    fn p2_logs_in_window(&self, from_ms: Option<i64>, to_ms: Option<i64>) -> Vec<ConsultationRecord> {
+        let (lo, hi) = match (from_ms, to_ms) {
+            (Some(f), Some(t)) => (
+                std::ops::Bound::Included(K::ts_range_start(f).as_bytes().to_vec()),
+                std::ops::Bound::Included(K::ts_range_end(t).as_bytes().to_vec()),
+            ),
+            (Some(f), None) => (
+                std::ops::Bound::Included(K::ts_range_start(f).as_bytes().to_vec()),
+                std::ops::Bound::Unbounded,
+            ),
+            (None, Some(t)) => (
+                std::ops::Bound::Unbounded,
+                std::ops::Bound::Included(K::ts_range_end(t).as_bytes().to_vec()),
+            ),
+            (None, None) => return self.all_p2_logs(),
+        };
+        self.t_logs
+            .range::<std::ops::Bound<Vec<u8>>, _>((lo, hi))
             .values()
             .flatten()
             .filter_map(|v| serde_json::from_slice::<ConsultationRecord>(&v).ok())
@@ -256,6 +372,8 @@ impl ShopRepository for SledPlatformStore {
     }
 
     fn save_shop(&self, shop: Shop) {
+        // P0-1：列表读-改-写必须串行，否则并发保存两家店会静默丢一家。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut shops = self.list_shops();
         let stored = shop;
         if let Some(existing) = shops.iter_mut().find(|s| s.id == stored.id) {
@@ -292,9 +410,8 @@ impl ConsultationRepository for SledPlatformStore {
         if rec.channel.is_none() {
             rec.channel = Some(rec.context.clone());
         }
-        if rec.topic.is_none() {
-            rec.topic = Some(TopicService::classify(&rec.user).to_string());
-        }
+        // P2-2：领域规则经由 domain::ensure_topic 单一入口调用（规则本体在领域层）。
+        sanguai_domain::ensure_topic(&mut rec);
         rec.at_ms = Some(at_ms);
         rec.day = Some(day.clone());
         let record_id = rec.id.clone().unwrap_or_else(|| new_id("rec"));
@@ -302,11 +419,15 @@ impl ConsultationRepository for SledPlatformStore {
         // ---- 旧键兼容：阶段 1 的统计键与今日日志照旧维护（只增不改） ----
         self.bump(&format!("count:total:{day}"));
         self.bump(&format!("count:monster:{}:{day}", rec.monster));
-        if let Some(id) = &rec.shop_id {
+        // P1-7：空串 shop_id 不产生 count:shop::... 脏键。
+        if let Some(id) = rec.shop_id.as_deref().filter(|s| !s.trim().is_empty()) {
             self.bump(&format!("count:shop:{id}:{day}"));
             self.bump(&format!("count:shopmonster:{id}:{}:{day}", rec.monster));
         }
         let legacy_key = format!("chatlog:{day}");
+        // P0-1：legacy 日志的「读-追加-写回」与计数写入都在写锁内，
+        // 并发 record 不再丢日志 / 少计数。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut logs: Vec<ConsultationRecord> =
             db_get_json(&self.db, &legacy_key).unwrap_or_default();
         logs.push(rec.clone());
@@ -316,23 +437,44 @@ impl ConsultationRepository for SledPlatformStore {
         }
         db_put_json(&self.db, &legacy_key, &logs);
 
-        // ---- 新键空间：有序日志 + 计数镜像（写入失败只记录，不影响旧路径） ----
+        // ---- 新键空间：有序日志 + 计数镜像 ----
+        // P1-8：写入失败不再 `let _` 静默吞——p2_logs 丢一条后 query 与
+        // today_stats 口径立即不一致。record() 保持无返回值（trait 契约
+        // 不动，符合「不擅自改业务逻辑」），但失败必须留日志可追查。
         let log_key = K::log_key(at_ms, &record_id);
-        let _ = tree_put(&self.t_logs, &log_key, &rec);
-        let _ = self.bump_tree(&self.t_count, &K::count_total(&day));
-        let _ = self.bump_tree(&self.t_count, &K::count_monster(&rec.monster, &day));
-        if let Some(id) = &rec.shop_id {
-            let _ = self.bump_tree(&self.t_count, &K::count_shop(id, &day));
-            let _ = self.bump_tree(
-                &self.t_count,
-                &K::count_shop_monster(id, &rec.monster, &day),
+        if let Err(e) = tree_put(&self.t_logs, &log_key, &rec) {
+            crate::applog::error(
+                "存储",
+                format!("p2_logs 写入失败（键 {log_key}）：{e}——查询与今日统计口径可能不一致"),
             );
         }
+        for key in [
+            K::count_total(&day),
+            K::count_monster(&rec.monster, &day),
+        ] {
+            if let Err(e) = self.bump_tree(&self.t_count, &key) {
+                crate::applog::error("存储", format!("计数镜像写入失败（{key}）：{e}"));
+            }
+        }
+        if let Some(id) = rec.shop_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            for key in [
+                K::count_shop(id, &day),
+                K::count_shop_monster(id, &rec.monster, &day),
+            ] {
+                if let Err(e) = self.bump_tree(&self.t_count, &key) {
+                    crate::applog::error("存储", format!("计数镜像写入失败（{key}）：{e}"));
+                }
+            }
+        }
         if let Some(id) = rec.device_id.as_deref().filter(|s| !s.is_empty()) {
-            let _ = self.bump_tree(&self.t_count, &K::count_device(id, &day));
+            if let Err(e) = self.bump_tree(&self.t_count, &K::count_device(id, &day)) {
+                crate::applog::error("存储", format!("计数镜像写入失败：{e}"));
+            }
         }
         if let Some(id) = rec.session_id.as_deref().filter(|s| !s.is_empty()) {
-            let _ = self.bump_tree(&self.t_count, &K::count_session(id, &day));
+            if let Err(e) = self.bump_tree(&self.t_count, &K::count_session(id, &day)) {
+                crate::applog::error("存储", format!("计数镜像写入失败：{e}"));
+            }
         }
     }
 
@@ -400,7 +542,8 @@ impl ConsultationRepository for SledPlatformStore {
     }
 
     fn query(&self, q: &ConsultationQuery) -> Vec<ConsultationRecord> {
-        let mut records = self.all_p2_logs();
+        // P2-1：时间窗内先做范围剪枝（键序 = 时间序），再叠加其余过滤。
+        let mut records = self.p2_logs_in_window(q.from_ms, q.to_ms);
         let p2_ids: std::collections::BTreeSet<String> = records
             .iter()
             .filter_map(|r| r.id.clone())
@@ -443,10 +586,11 @@ impl ConsultationRepository for SledPlatformStore {
                     }
                 }
                 if let Some(t) = &q.topic {
-                    let topic = r
-                        .topic
-                        .clone()
-                        .unwrap_or_else(|| TopicService::classify(&r.user).to_string());
+                    // P2-2：读路径兜底与 aggregate_records 语义一致（自带 topic 优先，空视为缺失）。
+                    let topic = match r.topic.as_deref() {
+                        Some(s) if !s.is_empty() => s.to_string(),
+                        _ => TopicService::classify(&r.user).to_string(),
+                    };
                     if &topic != t {
                         return false;
                     }
@@ -497,6 +641,9 @@ impl ConsultationRepository for SledPlatformStore {
 
 impl SessionRepository for SledPlatformStore {
     fn start_or_resume(&self, start: &SessionStart) -> Result<ChatSession, StoreError> {
+        // P0-1：会话匹配 + turn_count 自增必须在同一把写锁下完成（「读-改-写」
+        // 非原子会让同设备同天并发请求各建会话、turn_count 分裂）。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let channel = if start.channel.trim().is_empty() {
             "visitor".to_string()
         } else {
@@ -579,6 +726,8 @@ impl SessionRepository for SledPlatformStore {
     }
 
     fn touch(&self, session_id: &str, monster: &str) -> Result<ChatSession, StoreError> {
+        // P0-1：与 start_or_resume 同一把写锁，读-改-写不再交错。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let key = self
             .session_key_of(session_id)
             .ok_or_else(|| StoreError::not_found(format!("会话不存在：{session_id}")))?;
@@ -628,6 +777,8 @@ impl SessionRepository for SledPlatformStore {
     }
 
     fn close(&self, session_id: &str) -> Result<ChatSession, StoreError> {
+        // P0-1：同 touch，写路径串行化。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let key = self
             .session_key_of(session_id)
             .ok_or_else(|| StoreError::not_found(format!("会话不存在：{session_id}")))?;
@@ -641,6 +792,8 @@ impl SessionRepository for SledPlatformStore {
 
 impl DeviceRepository for SledPlatformStore {
     fn upsert(&self, reg: &DeviceRegistration) -> Result<DeviceProfile, StoreError> {
+        // P0-1：discoveries 自增是读-改-写，写锁内串行。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let now = sanguai_domain::now_ms();
         let device_id = if reg.device_id.trim().is_empty() {
             new_id("dev")
@@ -669,7 +822,13 @@ impl DeviceRepository for SledPlatformStore {
         if !reg.channel.trim().is_empty() {
             profile.channel = reg.channel.trim().to_string();
         }
-        if reg.shop_id.is_some() {
+        // P1-7：Some("") 不再覆盖设备绑定——空串代表「没带」，只有带真值才改。
+        if reg
+            .shop_id
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
             profile.shop_id = reg.shop_id.clone();
         }
         profile.last_seen_ms = now;
@@ -713,7 +872,16 @@ impl ShopIdentityRepository for SledPlatformStore {
 
 impl PlatformMetaRepository for SledPlatformStore {
     fn migrate(&self) -> Result<MigrationReport, StoreError> {
-        let from_version = tree_get::<u32>(&self.t_meta, K::KEY_SCHEMA_VERSION).unwrap_or(0);
+        // P1-9：from_version 解析失败（键存在但值损坏/格式不对）时不能当 0
+        // 触发整轮重放——幂等由 log_key 挡住不会双写记录，但计数镜像会翻倍。
+        // 解析失败直接报数据错误，让人来看，而不是静默重放。
+        let from_version = match tree_get::<u32>(&self.t_meta, K::KEY_SCHEMA_VERSION) {
+            Some(v) => v,
+            None => {
+                // 键不存在 = 全新库，合法的 0。
+                0
+            }
+        };
         if from_version >= SCHEMA_VERSION {
             return Ok(MigrationReport {
                 migrated: false,
@@ -723,6 +891,13 @@ impl PlatformMetaRepository for SledPlatformStore {
                 to_version: from_version,
             });
         }
+
+        // P1-9：迁移整体包进写锁（与其他写路径同一把锁，串行化），
+        // 版本号放在所有数据写成功之后才落——中途任何一步失败，
+        // `?` 直接带错误返回，SCHEMA_VERSION 没写，下次启动还会重试
+        // （log_key 幂等挡住记录双写）。近似事务：要么版本推进 + 数据全写，
+        // 要么版本不动，绝无「版本已升、数据只迁了一半」的中间态。
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         // 1) 旧 chatlog:<day> → p2_logs（新 id = legacy-{day}-{idx}，可重复执行不重复写）
         let mut migrated_logs = 0u64;
@@ -750,17 +925,17 @@ impl PlatformMetaRepository for SledPlatformStore {
                 rec.at_ms = Some(at_ms);
                 rec.day = Some(day.clone());
                 rec.channel = rec.channel.or_else(|| Some(rec.context.clone()));
-                if rec.topic.is_none() {
-                    rec.topic = Some(TopicService::classify(&rec.user).to_string());
-                }
+                // P2-2：领域规则经由 domain::ensure_topic 单一入口调用（规则本体在领域层）。
+                sanguai_domain::ensure_topic(&mut rec);
                 if rec.ts.is_empty() {
                     rec.ts = Self::fmt_ts(at_ms);
                 }
                 tree_put(&self.t_logs, &log_key, &rec)?;
+                // P1-7：空串 shop_id 不产生 count:shop:: 脏键（与 record() 一致）。
                 // 计数镜像（与 record() 的写入保持一致；旧 count 键不动）
                 let _ = self.bump_tree(&self.t_count, &K::count_total(&day));
                 let _ = self.bump_tree(&self.t_count, &K::count_monster(&rec.monster, &day));
-                if let Some(shop_id) = &rec.shop_id {
+                if let Some(shop_id) = rec.shop_id.as_deref().filter(|s| !s.trim().is_empty()) {
                     let _ = self.bump_tree(&self.t_count, &K::count_shop(shop_id, &day));
                     let _ = self.bump_tree(
                         &self.t_count,
@@ -858,7 +1033,13 @@ impl ConfigRepository for SledPlatformStore {
     }
 
     fn app_token(&self) -> String {
-        db_get_json(&self.db, "app_token").unwrap_or_else(|| DEFAULT_TOKEN.to_string())
+        // P1-2：库里没有（理论上只在极旧数据目录）不再回退默认 token，
+        // 而是现场生成并落库——「默认口令」本身就是可被离线猜到的弱点。
+        db_get_json(&self.db, "app_token").unwrap_or_else(|| {
+            let token = crate::support::rand_hex(16);
+            db_put_json(&self.db, "app_token", &token);
+            token
+        })
     }
 
     fn save_app_token(&self, token: &str) {

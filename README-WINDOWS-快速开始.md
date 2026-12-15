@@ -95,7 +95,7 @@ SanXiaoYao-Windows\
    - 点「退出」要输入**后台设定的管理员密码**（默认演示密码 `admin123`，后台可用环境变量
      `SANGUAI_ADMIN_PASSWORD` 改），密码不对只会提示，不会退出。
 3. 进 `merchant\` 文件夹，双击 `sanguai-merchant.exe` 打开商家端。
-4. 进 `support\` 文件夹，双击 `sanguai-support.exe` 打开客服端（演示账号 `kefu` / `sanxiao123`）。
+4. 进 `support\` 文件夹，双击 `sanguai-support.exe` 打开客服端（账号 `kefu`，口令见后台启动日志一次性打印，或经 `SANXIAOYAO_SUPPORT_PASSWORD` 设定）。
 5. 四个窗口可以同时开着；后台必须始终开着，各端才连得上。
 
 > 只想让后台在后台跑、不显示窗口：在 `server\` 文件夹的地址栏输入 `cmd` 回车，

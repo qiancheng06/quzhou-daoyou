@@ -59,6 +59,12 @@ pub mod code {
     /// 金额非法（必须正整数分）。
     pub const ORDER_AMOUNT_INVALID: i32 = 40005;
 
+    // ---- 商家上下文（P1-1：商家独立 token）----
+    /// 商家 token 无效 / 过期。
+    pub const MERCHANT_TOKEN_INVALID: i32 = 40104;
+    /// 商家 token 与店铺不匹配（token 是别家店的，或店铺 id 不对）。
+    pub const MERCHANT_FORBIDDEN_SHOP: i32 = 40303;
+
     /// HTTP 状态码 → 契约错误码（集中映射，端点不自创）。
     pub fn from_status(status: u16) -> i32 {
         match status {
@@ -292,102 +298,23 @@ pub fn status_from_error_text(text: &str) -> u16 {
 
 // ---------------- 客服 / 计费契约对象（16~30 项） ----------------
 
-/// 会话状态机（转人工）：`bot → waiting_human → human → closed`。
-/// 只允许白名单里的迁移，其余一律 [`code::HANDOFF_ILLEGAL_STATE`]。
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionState {
-    /// 机器人自动答复中。
-    Bot,
-    /// 访客已请求人工，排队等客服接单。
-    WaitingHuman,
-    /// 已有客服接单，人工对话中。
-    Human,
-    /// 已结束（客服结束或访客离开）。
-    Closed,
-}
+// P2-18：状态机本体（枚举 + 迁移白名单）上提到 domain
+// （`sanguai_domain::state_machine`），这里只做再导出与错误码翻译，
+// 保持 `crate::api_contract::SessionState / OrderState` 既有引用路径不变。
+pub use sanguai_domain::state_machine::{OrderState, SessionState};
 
-impl SessionState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SessionState::Bot => "bot",
-            SessionState::WaitingHuman => "waiting_human",
-            SessionState::Human => "human",
-            SessionState::Closed => "closed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "bot" => Some(SessionState::Bot),
-            "waiting_human" => Some(SessionState::WaitingHuman),
-            "human" => Some(SessionState::Human),
-            "closed" => Some(SessionState::Closed),
-            _ => None,
-        }
-    }
-
-    /// 合法迁移白名单（**唯一真源**，文档与实现都指这里）。
-    ///
-    /// * bot → waiting_human（访客点「转人工」）
-    /// * waiting_human → human（客服接单）
-    /// * waiting_human → closed（访客取消 / 队列超时放弃）
-    /// * human → closed（客服结束 / 访客离开）
-    /// * human → waiting_human（客服掉线或超时，自动回队列）
-    pub fn transition_allowed(from: SessionState, to: SessionState) -> bool {
-        matches!(
-            (from, to),
-            (SessionState::Bot, SessionState::WaitingHuman)
-                | (SessionState::WaitingHuman, SessionState::Human)
-                | (SessionState::WaitingHuman, SessionState::Closed)
-                | (SessionState::Human, SessionState::Closed)
-                | (SessionState::Human, SessionState::WaitingHuman)
-        )
-    }
-
-    /// 迁移被拒时统一返回这个错误（**不静默吞**）。
-    pub fn illegal(from: SessionState, to: SessionState) -> ApiError {
-        ApiError::new(
-            409,
-            code::HANDOFF_ILLEGAL_STATE,
-            format!(
-                "状态迁移被拒绝：{} → {} 不是合法迁移（允许：bot→waiting_human、waiting_human→human、waiting_human→closed、human→closed、human→waiting_human）",
-                from.as_str(),
-                to.as_str()
-            ),
-        )
-    }
-}
-
-/// 订单状态机：`pending → paid → refunded`，或 `pending → cancelled`。
-/// 重复支付（已 paid 再打 mock-pay）按**幂等成功**处理，不是非法迁移。
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum OrderState {
-    Pending,
-    Paid,
-    Refunded,
-    Cancelled,
-}
-
-impl OrderState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            OrderState::Pending => "pending",
-            OrderState::Paid => "paid",
-            OrderState::Refunded => "refunded",
-            OrderState::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn transition_allowed(from: OrderState, to: OrderState) -> bool {
-        matches!(
-            (from, to),
-            (OrderState::Pending, OrderState::Paid)
-                | (OrderState::Pending, OrderState::Cancelled)
-                | (OrderState::Paid, OrderState::Refunded)
-        )
-    }
+/// 迁移被拒时统一返回这个错误（**不静默吞**）。
+/// 留在 infrastructure 是因为要构造 [`ApiError`]（错误码是接口契约的一部分）。
+pub fn illegal_session_transition(from: SessionState, to: SessionState) -> ApiError {
+    ApiError::new(
+        409,
+        code::HANDOFF_ILLEGAL_STATE,
+        format!(
+            "状态迁移被拒绝：{} → {} 不是合法迁移（允许：bot→waiting_human、waiting_human→human、waiting_human→closed、human→closed、human→waiting_human）",
+            from.as_str(),
+            to.as_str()
+        ),
+    )
 }
 
 /// 带确定业务错误码的接口错误。处理器统一返回它，由 HTTP 层转成外壳。
@@ -603,6 +530,9 @@ impl From<&QuotaView> for VisitorQuotaView {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CreateOrderRequest {
     pub plan_id: String,
+    /// P0-5：下单店铺（入账只切这家店的套餐）；省略归未绑定格。
+    #[serde(default)]
+    pub shop_id: Option<String>,
     /// 金额（整数分）。省略时取套餐定价；给了必须 > 0。
     pub amount_cents: Option<i64>,
 }
@@ -626,6 +556,9 @@ pub struct OrderView {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PlanChangeRequest {
     pub plan_id: String,
+    /// P0-5：目标店铺（只切这家店的套餐）；省略归未绑定格。
+    #[serde(default)]
+    pub shop_id: Option<String>,
 }
 
 // ================= 商家上下文（旁路挂接：单商家自营） =================
@@ -865,7 +798,7 @@ mod tests {
         assert!(!SessionState::transition_allowed(Closed, Human));
         assert!(!SessionState::transition_allowed(Closed, WaitingHuman));
         // 被拒时有确定错误码，而不是静默吞
-        let e = SessionState::illegal(Closed, Human);
+        let e = illegal_session_transition(Closed, Human);
         assert_eq!(e.code, code::HANDOFF_ILLEGAL_STATE);
         assert_eq!(e.status, 409);
         assert!(e.message.contains("closed → human"), "{}", e.message);

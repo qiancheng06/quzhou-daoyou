@@ -1107,6 +1107,9 @@ jobs:
           $env:SANXIAOYAO_RECEIVED_EVENT_DIR = $recv
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
+          # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
+          $env:SANXIAOYAO_APP_TOKEN = "sanguai-demo"
+          $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
 
           # 先把「启动即退出」和「起不来」分开报：v0.5.1 的 B 版就是 dll 缺
           # http_server 导出，进程秒退。A 版这里把 ExitCode 打出来，以后同类
@@ -1182,7 +1185,7 @@ jobs:
           Write-Host "==== server 日志命中 request_id=$hdrRid 与「收到事件批次 4 条」 ===="
 
           try { $srv.Kill() } catch {}
-          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT -ErrorAction SilentlyContinue
+          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force $evt, $recv, $cfgid -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "dist/server/logs" -ErrorAction SilentlyContinue
           Write-Host "==== 上报链路端到端通过（4 条真收到、真落盘、request_id 日志可查），环境已清理 ===="
@@ -1222,6 +1225,9 @@ jobs:
           $env:SANXIAOYAO_RECEIVED_EVENT_DIR = $recv
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
+          # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
+          $env:SANXIAOYAO_APP_TOKEN = "sanguai-demo"
+          $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
 
           # 先整包重编（与三端同一套特性、同一份 dll），并刷新分发包里的 dll，
           # 保证 server 进程与 log_probe 进程加载的是同一份 infrastructure。
@@ -1409,7 +1415,7 @@ jobs:
           Write-Host "==== 追踪详情通过：分段=$($rec.fault_stage) 用户问题原文保留=$($rec.question) ===="
 
           try { $srv.Kill() } catch {}
-          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT -ErrorAction SilentlyContinue
+          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force $recv, $cfgid, $probedir -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "dist/server/logs" -ErrorAction SilentlyContinue
           Write-Host "==== 日志全量回传端到端通过（真进程、真落盘、真打码、后台可查） ===="
@@ -1679,7 +1685,7 @@ jobs:
           write_note visitor  sanguai-visitor.exe  "游客端" $'给游客用的导览问答。可以离线用（后台连不上时自动用本地知识库）。\n不需要先启动后台也能打开。\n中文输入靠同目录的 rime.dll（输入法引擎）：拷到别的机器时 rime.dll 要和 exe 放在一起。\n主机**不需要装任何中文输入法**：拼音组字、候选、翻页、整句上屏都由 rime.dll 负责。\n词库含 65,125 条常用词 + 景区专有词（江郎山、衢州一线，可整词直接上屏）。\n能打：常用规范和景区词；打不出：极冷僻字、繁体和生造词（引擎里没有对应词条时只能逐字选）。\n第三方组件许可与「可索取源码」说明：third-party/ 目录（librime BSD-3、Rime 数据 LGPL-3.0/Apache-2.0）。'
           write_note merchant sanguai-merchant.exe "商家端" $'给小妖店主用的客服台。\n要先启动 server/ 里的后台，再绑定店铺；否则会提示连不上后台。'
           write_note server   sanguai-server.exe   "后台（服务端）" $'先启动它，再打开游客端 / 商家端 / 客服端。\n默认监听 8642 端口；API 与数据都在这里。'
-          write_note support  sanguai-support.exe  "客服端" $'给人工客服坐席用的接待台：登录后看待接待列表、接单、回复游客。\n要先启动 server/ 里的后台；账号与商家账号权限隔离。\n演示账号 kefu / sanxiao123（正式上线前必须换掉并加真实账号管理）。'
+          write_note support  sanguai-support.exe  "客服端" $'给人工客服坐席用的接待台：登录后看待接待列表、接单、回复游客。\n要先启动 server/ 里的后台；账号与商家账号权限隔离。\n账号 kefu 的口令在后台首开空库时随机生成并打印在启动日志（或经 SANXIAOYAO_SUPPORT_PASSWORD 环境变量设定），请首启后从日志抄录并尽快修改。'
 
           echo "==== 分发自检 ===="
           fail=0

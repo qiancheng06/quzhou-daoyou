@@ -31,9 +31,12 @@ use sanguai_infrastructure::{ConnConfig, DEFAULT_TOKEN};
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn conn(base_url: &str) -> ConnConfig {
+    // P1-2：token 不再依赖服务端默认值，取 SANXIAOYAO_APP_TOKEN（CI / 测试注入）。
+    let token = std::env::var("SANXIAOYAO_APP_TOKEN")
+        .unwrap_or_else(|_| DEFAULT_TOKEN.to_string());
     ConnConfig {
         base_url: base_url.trim_end_matches('/').to_string(),
-        token: DEFAULT_TOKEN.to_string(),
+        token,
     }
 }
 
@@ -110,8 +113,12 @@ fn visitor(base_url: &str, session_key: &str, message: &str) {
 /// 客服进程：登录 → 待接待列表里看见这条 → 接单 → 回复。
 fn support(base_url: &str, session_key: &str, reply_text: &str) {
     let client = SupportClient::new(&conn(base_url));
+    // P0-8：客服口令不再写死，取 SANXIAOYAO_SUPPORT_PASSWORD（CI 会注入），
+    // 缺省回退到测试固定口令。
+    let pwd = std::env::var("SANXIAOYAO_SUPPORT_PASSWORD")
+        .unwrap_or_else(|_| sanguai_infrastructure::support::DEMO_SUPPORT_PASSWORD.to_string());
     let login = client
-        .login("kefu", "sanxiao123")
+        .login("kefu", &pwd)
         .unwrap_or_else(|e| fail(format!("客服端登录失败：{e}")));
     eprintln!(
         "[客服进程] 登录成功：username={} display_name={} role={}",

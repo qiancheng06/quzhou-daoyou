@@ -2910,6 +2910,7 @@ version = "0.5.16"
 dependencies = [
  "axum",
  "chrono",
+ "rand",
  "sanguai-application",
  "sanguai-domain",
  "serde",

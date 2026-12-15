@@ -506,6 +506,19 @@ impl ConsultationQuery {
     }
 }
 
+/// P2-2：记录级规范化——领域规则「实体离开应用层前必须自带 `topic`」的单一实现。
+///
+/// 规则本体（`TopicService::classify`）在领域层；仓储写路径（`record` / `migrate` /
+/// 阶段 1 兼容读取）落盘前必须调用本函数补齐 `topic`，保证「一旦落盘，`topic`
+/// 就是物化字段」这一仓储不变量；应用层（`ask_inner`）写记录前已调用同一规则，
+/// 仓储补齐只是旧数据/直写测试路径的兜底，不会覆盖应用层已定的主题。
+/// 读路径（查询过滤、周报聚合）按 `aggregate_records` 的兜底语义现场补算，行为一致。
+pub fn ensure_topic(rec: &mut ConsultationRecord) {
+    if rec.topic.as_deref().map(|t| t.is_empty()).unwrap_or(true) {
+        rec.topic = Some(TopicService::classify(&rec.user).to_string());
+    }
+}
+
 /// 纯领域聚合：把一批已带 `at_ms` / `day` / `topic` 的咨询记录汇总成周报。
 ///
 /// 规则：
@@ -745,8 +758,14 @@ fn now_ms_internal() -> i64 {
 
 /// 生成 `{prefix}-{毫秒:x}-{序号:x}` 形式的 id。
 /// 领域层不引随机数依赖；毫秒 + 进程内自增序号，演示级唯一性足够。
+///
+/// P2-12：序号不再截断到 16 位（`& 0xffff`）——同一毫秒内超过 65536 次调用时
+/// 旧实现会回绕产生重复 id；现在带进位压缩写入：低 16 位照旧 `%04x`，高位
+/// 顶到毫秒上（`ms + seq / 0x10000`），保证序号严格递增时 id 仍然唯一，
+/// 且短命进程（序号 < 65536）输出的 id 与旧格式逐字节一致。
 pub fn new_id(prefix: &str) -> String {
     let ms = now_ms_internal();
-    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed) & 0xffff;
-    format!("{prefix}-{ms:x}-{seq:04x}")
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let carry = seq >> 16;
+    format!("{prefix}-{:x}-{:04x}", ms + carry, seq & 0xffff)
 }

@@ -56,6 +56,10 @@ pub const SERVER_ADDR: &str = "0.0.0.0:8642";
 pub struct ConnConfig {
     pub base_url: String,
     pub token: String,
+    /// 商家 token（P1-1）：商家数据面接口要求与店铺绑定的独立 token。
+    /// 游客端 / 客服端不填；旧配置文件缺省为空也能正常反序列化。
+    #[serde(default)]
+    pub merchant_token: Option<String>,
 }
 
 impl Default for ConnConfig {
@@ -63,6 +67,7 @@ impl Default for ConnConfig {
         Self {
             base_url: "http://127.0.0.1:8642".to_string(),
             token: DEFAULT_TOKEN.to_string(),
+            merchant_token: None,
         }
     }
 }
@@ -172,6 +177,20 @@ pub fn db_put_json<T: Serialize>(db: &sled::Db, key: &str, val: &T) {
     if let Ok(bytes) = serde_json::to_vec(val) {
         let _ = db.insert(key, bytes);
     }
+}
+
+/// 与 [`db_put_json`] 相同，但失败要报出来（P1-8：播种等关键路径不能吞错）。
+pub fn db_put_json_checked<T: Serialize>(
+    db: &sled::Db,
+    key: &str,
+    val: &T,
+) -> Result<(), sanguai_domain::StoreError> {
+    let bytes = serde_json::to_vec(val).map_err(|e| {
+        sanguai_domain::StoreError::io(format!("序列化失败（{key}）：{e}"))
+    })?;
+    db.insert(key, bytes).map(|_| ()).map_err(|e| {
+        sanguai_domain::StoreError::io(format!("写入失败（{key}）：{e}"))
+    })
 }
 
 /// 客户端本地存储（连接配置、绑定店铺、聊天记录），基于 sled。

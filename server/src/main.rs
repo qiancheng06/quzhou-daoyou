@@ -22,7 +22,7 @@ use sanguai_infrastructure::platform_admin::{
 };
 use sanguai_infrastructure::sled_store::SledPlatformStore;
 use sanguai_infrastructure::support::{
-    Accounts, BillingStore, HandoffQueue, MerchantStore, SupportStore,
+    demo_seed_accounts, BillingStore, HandoffQueue, MerchantStore, SupportStore,
 };
 use sanguai_infrastructure::telemetry;
 use sanguai_infrastructure::telemetry::event::*;
@@ -75,7 +75,19 @@ fn build_stores(
     Arc<HandoffQueue>,
 ) {
     (
-        Arc::new(SupportStore::open_db(db.clone(), Accounts::demo())),
+        // P0-8：不再用代码里写死的演示口令播种生产库。
+        // 有 SANXIAOYAO_SUPPORT_PASSWORD 环境变量就用它（≥6 字符）；
+        // 否则随机生成 6 字节一次性口令并打印到日志，仅供首次登录。
+        {
+            let (accounts, one_time_pwd) = demo_seed_accounts();
+            if let Some(pwd) = one_time_pwd {
+                applog::info(
+                    "启动",
+                    format!("首次启动客服账号：kefu / {pwd}（一次性随机口令，请登录后修改）"),
+                );
+            }
+            Arc::new(SupportStore::open_db(db.clone(), accounts))
+        },
         Arc::new(BillingStore::open_db(db.clone())),
         Arc::new(MerchantStore::open_db(db.clone())),
         Arc::new(HandoffQueue::open_db(db)),
@@ -575,6 +587,25 @@ impl AdminApp {
         let used = self.quota_used_input.trim().parse::<u64>();
         let total = self.quota_total_input.trim().parse::<u32>();
         self.fb_quota.clear();
+        // P1-13：解析失败不再静默忽略——数字栏填了但不是合法数字时，
+        // 给出明确提示（填了但没生效比失败更迷惑：运营以为改成功了）。
+        // 空串 = 不改这一项，与旧语义一致。
+        let used_input_empty = self.quota_used_input.trim().is_empty();
+        let total_input_empty = self.quota_total_input.trim().is_empty();
+        if !used_input_empty && used.is_err() {
+            self.admin_status = format!(
+                "已用次数必须是数字：「{}」看不懂",
+                self.quota_used_input.trim()
+            );
+            return;
+        }
+        if !total_input_empty && total.is_err() {
+            self.admin_status = format!(
+                "套餐总量必须是数字：「{}」看不懂",
+                self.quota_total_input.trim()
+            );
+            return;
+        }
         if let Ok(u) = used {
             if let Err(e) = self.billing.set_quota_used(&shop, u) {
                 self.fb_quota.clear();
@@ -600,7 +631,7 @@ impl AdminApp {
                 }
             }
         }
-        if let Err(e) = self.billing.change_plan(&plan) {
+        if let Err(e) = self.billing.change_plan(&shop, &plan) {
             self.fb_quota.clear();
             self.admin_status = format!("改套餐失败：{}", e.message);
             return;

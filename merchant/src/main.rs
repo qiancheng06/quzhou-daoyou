@@ -263,9 +263,37 @@ impl MerchantApp {
         }
     }
 
+    /// 本店商家 token 的本地存储键（按店分格，换绑不串号）。
+    fn merchant_token_key(id: &str) -> String {
+        format!("merchant_token:shop:{id}")
+    }
+
     fn client(&self) -> HttpBackendClient {
-        let conn: ConnConfig = self.store.get("conn").unwrap_or_default();
+        let mut conn: ConnConfig = self.store.get("conn").unwrap_or_default();
+        // P1-1：商家数据面要求与本店绑定的独立 token，随连接配置一起带上。
+        if let Some(id) = self.bound.as_deref() {
+            conn.merchant_token = self.store.get(&Self::merchant_token_key(id));
+        }
         HttpBackendClient::new(&conn)
+    }
+
+    /// P1-1：向后台签发并保存本店的商家 token（幂等；失败不吞，进绑定状态提示）。
+    fn ensure_merchant_token(&mut self, id: &str) {
+        let key = Self::merchant_token_key(id);
+        if self.store.get::<String>(&key).is_some() {
+            return;
+        }
+        let mut client = self.client();
+        match client.merchant_token_issue(id) {
+            Ok(token) => {
+                let _ = self.store.put(&key, &token);
+                applog::info("商家", "商家 token 已签发并保存到本地");
+            }
+            Err(e) => {
+                self.reg_status = format!("商家 token 签发失败：{e}");
+                applog::error("商家", format!("商家 token 签发失败：{e}"));
+            }
+        }
     }
 
     fn bind(&mut self, id: &str) {
@@ -832,6 +860,8 @@ impl MerchantApp {
                     ui.label(RichText::new(format!("{}（{} · {}）", s.name, s.typ, monster_name(&s.monster))).size(14.5));
                     if kit::primary_button(ui, "绑定本店", kit::C_TEAL).clicked() {
                         self.bind(&s.id);
+                        // P1-1：换绑店铺要重新签发/换用该店的商家 token。
+                        self.ensure_merchant_token(&s.id);
                     }
                 });
                 ui.add_space(4.0);
@@ -1283,6 +1313,8 @@ impl MerchantApp {
                             shop.qa.len()
                         );
                         self.bind(&id);
+                        // P1-1：注册成功即为本店签发商家 token，后续数据面全用它。
+                        self.ensure_merchant_token(&id);
                     }
                     Err(e) => self.reg_status = format!("注册失败：{e}"),
                 }

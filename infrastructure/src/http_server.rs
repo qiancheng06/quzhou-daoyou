@@ -28,7 +28,9 @@ use crate::api_contract::{
     MerchantReplyRequest, MerchantSessionView, MonsterSelectRequest, PlanChangeRequest,
     SupportClaimRequest, SupportLoginRequest, SupportReplyRequest, VisitorMessagesResponse,
 };
-use crate::support::{BillingStore, MerchantStore, SupportStore, UNBOUND_SHOP};
+use crate::support::{
+    BillingStore, MerchantAuthError, MerchantStore, SupportStore, UNBOUND_SHOP,
+};
 use crate::telemetry::event::{
     EventProps, HandoffAcceptedProps, HandoffToHumanRequestedProps, OrderCreatedProps,
     OrderFailedProps, OrderPaidProps, PlanChangedProps, QuotaExhaustedProps, SupportLoginProps,
@@ -58,6 +60,36 @@ pub struct ServerState {
     pub traces: Arc<crate::trace::TraceStore>,
 }
 
+/// P0-4：计费仓储 → 应用层 `QuotaRepository` 端口的适配器。
+///
+/// 「额度判断 + 消耗 + 失败回滚」收进应用层用例边界（评审 P0-4）：
+/// `charge` 复用计费存储的 `consume_one`（判断与自增同锁原子），
+/// `refund` 复用 `refund_one`（回答失败把刚扣的一次还回去）。
+struct BillingQuotaPort {
+    billing: Arc<BillingStore>,
+}
+
+impl sanguai_application::QuotaRepository for BillingQuotaPort {
+    fn charge(&self, shop_id: &str) -> Result<u64, sanguai_application::QuotaError> {
+        match self.billing.consume_one(shop_id) {
+            Ok(v) => Ok(v.quota_remaining),
+            Err(e) => {
+                if e.code == crate::api_contract::code::QUOTA_EXHAUSTED {
+                    Err(sanguai_application::QuotaError::Exhausted)
+                } else {
+                    Err(sanguai_application::QuotaError::Store(e.message))
+                }
+            }
+        }
+    }
+
+    fn refund(&self, shop_id: &str) -> Result<(), sanguai_application::QuotaError> {
+        self.billing
+            .refund_one(shop_id)
+            .map_err(|e| sanguai_application::QuotaError::Store(e.message))
+    }
+}
+
 /// 停机收尾钩子：HTTP 服务优雅停机（停止接新请求、等在途请求处理完）之后调用。
 /// 由持有持久化的调用方实现，用于把尚未落盘的数据显式刷入磁盘。
 pub trait ShutdownHook: Send + Sync {
@@ -78,10 +110,25 @@ async fn auth(State(st): State<ServerState>, req: Request<axum::body::Body>, nex
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    if token != st.services.config().app_token() {
+    // P1-3：常量时间比较（逐字节 XOR 累加，与 verify_password 同一套路），
+    // 避免逐字节短路比较造成「前缀正确性」时序侧信道。
+    let expected = st.services.config().app_token();
+    if !constant_time_eq(token.as_bytes(), expected.as_bytes()) {
         return (StatusCode::UNAUTHORIZED, "invalid X-App-Token").into_response();
     }
     next.run(req).await
+}
+
+/// 常量时间相等比较：长度差异也纳入累计，不提前返回。
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = (a.len() ^ b.len()) as u8;
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// 统一外壳 + 请求 id：每个响应带 `X-Request-Id` 头，响应体包成
@@ -97,9 +144,33 @@ async fn envelope(req: Request<axum::body::Body>, next: Next) -> Response {
     let resp = next.run(req).await;
     let status = resp.status();
     let (mut parts, body) = resp.into_parts();
-    let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
+    // P2-3：读响应体失败不能静默变成「空 body + 200」——那会让调用方
+    // 把残缺响应当成功。失败改成 500 + 统一错误外壳。
+    let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            crate::applog::error("接口", format!("响应体读取失败（{method} {path}）：{e}"));
+            // 500 + 统一错误外壳（用本请求的 request_id，保持可对账）。
+            let body_bytes = crate::api_contract::ApiError::internal(
+                "响应体读取失败，响应可能不完整",
+            )
+            .to_envelope(&rid)
+            .to_vec()
+            .unwrap_or_default();
+            let mut resp = Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(axum::body::Body::from(body_bytes))
+                .expect("静态响应构造不会失败");
+            if let Ok(v) = HeaderValue::from_str(&rid) {
+                resp.headers_mut().insert("x-request-id", v);
+            }
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            );
+            return resp;
+        }
+    };
     let body = envelope_bytes(status.as_u16(), &rid, &bytes);
     if let Ok(v) = HeaderValue::from_str(&rid) {
         parts.headers.insert("x-request-id", v);
@@ -149,8 +220,36 @@ async fn request_handoff(
         ));
     }
     let client_ts = req.client_ts.unwrap_or_else(now_ms);
+    // P1-11：单轨工单。/v1/handoffs 与 /v1/support/request 共用 SupportStore
+    // 这一个状态机：会话已存在（含已是 waiting_human/human）就复用它的
+    // ticket_id（同一件事只有一张工单）；会话不存在就先在状态机里登记，
+    // 拿到新 ticket_id 再入队。两条入口、一张票、一套持久化。
+    let ticket_id = match st.support.session_view(&session_id) {
+        Some(v) => v.ticket_id,
+        None => {
+            // P1-16：登记会话持锁落盘，进 spawn_blocking。
+            let support = st.support.clone();
+            let sid = session_id.clone();
+            let shop = shop_id.clone();
+            tokio::task::spawn_blocking(move || {
+                support.request_human(&sid, &shop, "", "")
+            })
+            .await
+            .unwrap_or_else(|e| {
+                Err(ApiError::internal(format!("转人工登记任务失败：{e}")))
+            })
+            .map_err(|e| {
+                (
+                    StatusCode::from_u16(e.status)
+                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    e.message,
+                )
+            })
+            .map(|v| v.ticket_id)?
+        }
+    };
     let ticket = HandoffTicket {
-        ticket_id: format!("t-{}", now_ms()),
+        ticket_id,
         status: "pending".to_string(),
         shop_id,
         session_id,
@@ -236,11 +335,6 @@ pub fn received_event_dir() -> std::path::PathBuf {
     crate::applog::dir()
 }
 
-/// 追加一行到 `received-events.jsonl`；失败返回中文错误（调用方转 500，不静默丢数据）。
-fn append_received_event(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
-    append_jsonl(dir, "received-events.jsonl", line)
-}
-
 /// 追加一行到指定 JSONL 落盘文件（事件 / 日志共用）。
 fn append_jsonl(dir: &std::path::Path, file: &str, line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
@@ -252,6 +346,23 @@ fn append_jsonl(dir: &std::path::Path, file: &str, line: &str) -> std::io::Resul
         .open(path)?;
     f.write_all(line.as_bytes())?;
     f.write_all(b"\n")?;
+    f.flush()
+}
+
+/// P1-10：整批一次性追加——单次打开、逐行写、一次 flush。
+/// 批内任何一行失败整批报错（客户端会原样留队补传）。
+fn append_jsonl_batch(dir: &std::path::Path, file: &str, lines: &[String]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(file);
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    for line in lines {
+        f.write_all(line.as_bytes())?;
+        f.write_all(b"\n")?;
+    }
     f.flush()
 }
 
@@ -275,8 +386,11 @@ async fn ingest_events(
     let body = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("上报体读取失败：{e}")))?;
-    let batch: EventBatch = serde_json::from_slice(&body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("上报体解析失败：{e}")))?;
+    let batch: EventBatch = serde_json::from_slice(&body).map_err(|e| {
+        // P2-4：原始 serde 错误（可能带输入片段）只进日志，客户端拿泛化消息。
+        crate::applog::warn("埋点", format!("上报体解析失败：{e}"));
+        (StatusCode::BAD_REQUEST, "上报体解析失败".to_string())
+    })?;
     let n = batch.events.len();
     // 客户端追踪（可选）：按 trace_id 幂等，重复上报直接忽略。
     let mut trace_state = "none";
@@ -309,16 +423,26 @@ async fn ingest_events(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let dir = received_event_dir();
-    for ev in &batch.events {
-        let line = serde_json::json!({
-            "received_ms": received_ms,
-            "request_id": rid,
-            "event": ev,
-        });
-        append_received_event(&dir, &line.to_string()).map_err(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("事件落盘失败：{e}"))
-        })?;
-    }
+    // P1-10：批内序列化全部完成后，一次 spawn_blocking + 单次打开文件
+    // 批量写入——之前逐条 open/write/flush 且直接跑在 tokio worker 上，
+    // 一批几千条事件就把 executor 卡住。
+    let lines: Vec<String> = batch
+        .events
+        .iter()
+        .map(|ev| {
+            serde_json::json!({
+                "received_ms": received_ms,
+                "request_id": rid,
+                "event": ev,
+            })
+            .to_string()
+        })
+        .collect();
+    let dir_clone = dir.clone();
+    tokio::task::spawn_blocking(move || append_jsonl_batch(&dir_clone, "received-events.jsonl", &lines))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("事件落盘任务失败：{e}")))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("事件落盘失败：{e}")))?;
     crate::applog::info(
         "埋点",
         format!(
@@ -329,7 +453,7 @@ async fn ingest_events(
     Ok(Json(serde_json::json!({
         "accepted": n,
         "request_id": rid,
-        "stored_path": dir.join("received-events.jsonl").display().to_string(),
+        // P2-4：不再把服务端落盘路径回给调用方（路径信息只进本地日志）。
         "trace": trace_state,
     })))
 }
@@ -352,8 +476,11 @@ async fn ingest_logs(
     let body = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("日志体读取失败：{e}")))?;
-    let batch: LogBatch = serde_json::from_slice(&body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("日志体解析失败：{e}")))?;
+    let batch: LogBatch = serde_json::from_slice(&body).map_err(|e| {
+        // P2-4：原始 serde 错误（可能带输入片段）只进日志，客户端拿泛化消息。
+        crate::applog::warn("日志", format!("日志体解析失败：{e}"));
+        (StatusCode::BAD_REQUEST, "日志体解析失败".to_string())
+    })?;
     let n = batch.logs.len();
     let received_ms = now_ms();
     let dir = received_event_dir();
@@ -372,14 +499,25 @@ async fn ingest_logs(
             .to_string();
         *by_app.entry(app).or_insert(0) += 1;
         *by_level.entry(level).or_insert(0) += 1;
-        let line = serde_json::json!({
-            "received_ms": received_ms,
-            "request_id": rid,
-            "log": lg,
-        });
-        append_jsonl(&dir, "received-logs.jsonl", &line.to_string())
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("日志落盘失败：{e}")))?;
     }
+    // P1-10：批量单次打开 + spawn_blocking，与 ingest_events 同一套路。
+    let lines: Vec<String> = batch
+        .logs
+        .iter()
+        .map(|lg| {
+            serde_json::json!({
+                "received_ms": received_ms,
+                "request_id": rid,
+                "log": lg,
+            })
+            .to_string()
+        })
+        .collect();
+    let dir_clone = dir.clone();
+    tokio::task::spawn_blocking(move || append_jsonl_batch(&dir_clone, "received-logs.jsonl", &lines))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("日志落盘任务失败：{e}")))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("日志落盘失败：{e}")))?;
     if n > 0 {
         crate::applog::info(
             "日志接收",
@@ -394,22 +532,33 @@ async fn ingest_logs(
         "by_app": by_app,
         "by_level": by_level,
         "request_id": rid,
-        "stored_path": dir.join("received-logs.jsonl").display().to_string(),
+        // P2-4：落盘路径不再回给调用方。
     })))
-}
-
-fn err_status(msg: String) -> (StatusCode, String) {
-    if msg.contains("不存在") {
-        (StatusCode::NOT_FOUND, msg)
-    } else {
-        (StatusCode::BAD_REQUEST, msg)
-    }
 }
 
 /// 数据层错误 → HTTP 状态码（400 / 404 / 409 / 500）。
 fn store_status(err: sanguai_domain::StoreError) -> (StatusCode, String) {
     let code = StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, err.message)
+}
+
+/// P2-6/P2-17：`/v1/ping?exit_check=1` 的进程内滑窗限流。
+/// 60 秒窗口内最多 10 次校验尝试；超限直接拒绝（不跑哈希、不耗 CPU）。
+/// 这是单进程口径：多实例部署时按实例各算一份（退出密码是本机行为，
+/// 正常使用一天也到不了 10 次）。
+fn exit_check_allow() -> bool {
+    use std::sync::Mutex;
+    static WINDOW: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+    const WINDOW_MS: i64 = 60_000;
+    const MAX_ATTEMPTS: usize = 10;
+    let now = now_ms();
+    let mut g = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|t| now - *t < WINDOW_MS);
+    if g.len() >= MAX_ATTEMPTS {
+        return false;
+    }
+    g.push(now);
+    true
 }
 
 /// `/v1/ping` 的查询参数。普通探活不带任何字段；游客端点「退出」时多带
@@ -434,6 +583,23 @@ async fn ping(
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false);
     if asked {
+        // P2-6/P2-17：退出密码旁路无速率限制——持 app-token 者可以无限
+        // 探测管理员退出密码（verify_any 每次跑哈希，也是 CPU 放大点）。
+        // 加进程内滑窗限流：60 秒 10 次尝试，超了直接回 exit_ok=false
+        // 且不再跑哈希。窗口跨来源全局计数（防拆成多来源绕过）。
+        if !exit_check_allow() {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("exit_ok".to_string(), serde_json::json!(false));
+                obj.insert("exit_set".to_string(), serde_json::json!(true));
+                obj.insert("exit_require".to_string(), serde_json::json!(false));
+                obj.insert(
+                    "exit_limited".to_string(),
+                    serde_json::json!("尝试过于频繁，请稍后再试"),
+                );
+            }
+            crate::applog::warn("窗口", "退出密码校验被限流（60 秒内超过 10 次）");
+            return Json(body);
+        }
         // 两个密码来源都算「后台定义的密码」：后台管理员密码（管理员可改），
         // 以及部署方在后台配置库里手工写的 exit_password_hash。
         let mut hashes: Vec<String> = Vec::new();
@@ -502,57 +668,105 @@ async fn chat(
     if message.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "message 不能为空".to_string()));
     }
+    // P1-6：入口统一空守卫——message 有守卫，context/monster/shop_id 也要：
+    // * context 只认 visitor / shop（枚举语义反序列化到字符串层）；
+    // * monster 先 trim；空的 monster 不再静默兜底成 dujiao（用户选 A 答 B），
+    //   除非带了 session_id（会话里记着上次的小妖，由仓储补全）；
+    // * shop_id trim，空白串按「没带」处理，与 ask_visitor_session 的语义对齐。
+    req.context = req.context.trim().to_string();
+    if req.context != "visitor" && req.context != "shop" {
+        return Err((StatusCode::BAD_REQUEST, "context 必须是 visitor 或 shop".to_string()));
+    }
+    req.monster = req.monster.trim().to_string();
+    let has_session = req
+        .session_id
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if req.monster.is_empty() && !has_session {
+        return Err((StatusCode::BAD_REQUEST, "monster 不能为空".to_string()));
+    }
+    if req.context == "shop" {
+        let shop_ok = req
+            .shop_id
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !shop_ok {
+            return Err((StatusCode::BAD_REQUEST, "shop 上下文需要 shop_id".to_string()));
+        }
+    }
+    req.shop_id = req
+        .shop_id
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
     let traces = st.traces.clone();
-    // 额度旁路（22 项）：每次提问消耗一次额度；用尽返回确定错误码（402），
-    // UI 可直接把 message 弹给用户。额度判断与自增在计费存储的同一把锁里完成。
+    // P0-4：额度旁路（22 项）——「额度检查 + 消耗 + 失败回滚」收进应用层用例，
+    // 与回答同一事务边界：请求先过应用层 `charge`（判断与自增在计费存储
+    // 同一把锁里完成），回答失败由应用层 `refund` 还回去；HTTP 层只负责
+    // 把 `QuotaError` 翻成 402 + 契约外壳，不再自己碰 `consume_one`。
     //
     // 额度按店记：带 shop_id 的提问只扣这家店的，没带的（游客端不知道店铺）
     // 落到 `UNBOUND_SHOP` 这一格，互不影响。
     let quota_shop = req.shop_id.as_deref().unwrap_or(UNBOUND_SHOP).to_string();
-    if let Err(e) = st.billing.consume_one(&quota_shop) {
-        if e.code == crate::api_contract::code::QUOTA_EXHAUSTED {
-            let q = st.billing.quota(&quota_shop).ok();
-            crate::telemetry::track(EventProps::QuotaExhausted(QuotaExhaustedProps {
-                plan_id: q.as_ref().map(|v| v.plan_id.clone()).unwrap_or_default(),
-                quota_total: q.as_ref().map(|v| v.quota_total).unwrap_or(0),
-                quota_used: q.as_ref().map(|v| v.quota_used).unwrap_or(0),
-            }));
-            // 失败也要留痕：额度用尽是一次「有提问、没调模型」的失败链路。
-            let mut rec = crate::trace::TraceRecord::new(&trace_id);
-            rec.session_id = req.session_id.clone().unwrap_or_default();
-            rec.merchant_id = req.shop_id.clone().unwrap_or_default();
-            rec.client = client.clone();
-            rec.context = req.context.clone();
-            rec.monster = req.monster.clone();
-            rec.question = message.clone();
-            rec.question_ms = now_ms();
-            rec.received_ms = now_ms();
-            rec.answer_source = "quota_exhausted".to_string();
-            rec.redact = st.traces.config().redact;
-            rec.failed = true;
-            rec.error = "今天的免费次数用完了".to_string();
-            if let Err(e) = traces.append_if_new(rec) {
-                crate::applog::warn("追踪", format!("额度失败链路落盘失败：{e}"));
+    let quota_error = match st.services.charge(&quota_shop) {
+        Ok(_) => None,
+        Err(e) => Some(e),
+    };
+    if let Some(e) = quota_error {
+        match &e {
+            sanguai_application::QuotaError::Exhausted => {
+                let q = st.billing.quota(&quota_shop).ok();
+                crate::telemetry::track(EventProps::QuotaExhausted(QuotaExhaustedProps {
+                    plan_id: q.as_ref().map(|v| v.plan_id.clone()).unwrap_or_default(),
+                    quota_total: q.as_ref().map(|v| v.quota_total).unwrap_or(0),
+                    quota_used: q.as_ref().map(|v| v.quota_used).unwrap_or(0),
+                }));
+                // 失败也要留痕：额度用尽是一次「有提问、没调模型」的失败链路。
+                let mut rec = crate::trace::TraceRecord::new(&trace_id);
+                rec.session_id = req.session_id.clone().unwrap_or_default();
+                rec.merchant_id = req.shop_id.clone().unwrap_or_default();
+                rec.client = client.clone();
+                rec.context = req.context.clone();
+                rec.monster = req.monster.clone();
+                rec.question = message.clone();
+                rec.question_ms = now_ms();
+                rec.received_ms = now_ms();
+                rec.answer_source = "quota_exhausted".to_string();
+                rec.redact = st.traces.config().redact;
+                rec.failed = true;
+                rec.error = "今天的免费次数用完了".to_string();
+                if let Err(e) = traces.append_if_new(rec) {
+                    crate::applog::warn("追踪", format!("额度失败链路落盘失败：{e}"));
+                }
+                // 客户端回执随后到，会把这条记录合并成一条更完整的 trace。
+                // message 只给人话（「本套餐额度已用尽」），不拼堆栈 / 诊断信息。
+                //
+                // 注意：`Err((status, 字符串))` 走的是 axum 默认的纯文本响应，
+                // 外壳中间件会按状态码补一个通用 code，402 不在 `from_status`
+                // 的显式映射里，会被归成 40001。所以这里自己把契约外壳拼好：
+                // 状态码 402、`code=40201`，message 仍是给游客看的那句人话
+                // （与 `/quota/consume` 返回的错误码一致，只是文案面向游客）。
+                let body = serde_json::to_vec(
+                    &crate::api_contract::Envelope::<serde_json::Value>::err(
+                        crate::api_contract::code::QUOTA_EXHAUSTED,
+                        "今天的免费次数用完了，明天再来吧",
+                        trace_id.as_str(),
+                    ),
+                )
+                .unwrap_or_default();
+                return Ok((
+                    StatusCode::PAYMENT_REQUIRED,
+                    axum::body::Body::from(body),
+                )
+                    .into_response());
             }
-            // 客户端回执随后到，会把这条记录合并成一条更完整的 trace。
-            // message 只给人话（「本套餐额度已用尽」），不拼堆栈 / 诊断信息。
-            //
-            // 注意：`Err((status, 字符串))` 走的是 axum 默认的纯文本响应，
-            // 外壳中间件会按状态码补一个通用 code，402 不在 `from_status`
-            // 的显式映射里，会被归成 40001。所以这里自己把契约外壳拼好：
-            // 状态码 402、`code=40201`，message 仍是给游客看的那句人话
-            // （与 `/quota/consume` 返回的错误码一致，只是文案面向游客）。
-            let body = serde_json::to_vec(
-                &crate::api_contract::Envelope::<serde_json::Value>::err(
-                    crate::api_contract::code::QUOTA_EXHAUSTED,
-                    "今天的免费次数用完了，明天再来吧",
-                    trace_id.as_str(),
-                ),
-            )
-            .unwrap_or_default();
-            return Ok((StatusCode::PAYMENT_REQUIRED, axum::body::Body::from(body)).into_response());
+            sanguai_application::QuotaError::Store(m) => {
+                return Err((StatusCode::INTERNAL_SERVER_ERROR, m.clone()));
+            }
         }
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, e.message));
     }
     let services = st.services.clone();
     // 服务端也记一条：上下文 / 角色 / 字数 / 原话（不记设备 id 等标识）。
@@ -560,6 +774,14 @@ async fn chat(
     // 只在这一行日志前后临时挂上 / 还原，别把这根线程后面的别的请求串上。
     let prev_tid = crate::telemetry::log_trace_id();
     crate::telemetry::set_log_trace_id(&trace_id);
+    // P2-4：访问日志与 trace 同等脱敏 —— 手机号/身份证等敏感片段
+    // 先过 telemetry::redact 再进日志，正文保留，原文只留在（已按
+    // 配置脱敏的）trace 落盘里。
+    let safe_message = if st.traces.config().redact {
+        crate::telemetry::redact::redact_text(&message)
+    } else {
+        message.clone()
+    };
     crate::applog::info(
         "对话",
         format!(
@@ -567,7 +789,7 @@ async fn chat(
             req.context,
             req.monster,
             message.chars().count(),
-            message
+            safe_message
         ),
     );
     crate::telemetry::set_log_trace_id(&prev_tid);
@@ -650,7 +872,14 @@ async fn chat(
     })
     .inspect_err({
         let tid = trace_id.clone();
+        let services = services.clone();
+        let quota_shop = quota_shop.clone();
         move |(code, msg)| {
+            // P0-4：回答失败回滚额度——刚扣的那一次还回去（失败不占额度）。
+            // 回补本身失败只记日志，不改变本次错误响应。
+            if let Err(re) = services.refund(&quota_shop) {
+                crate::applog::error("计费", format!("额度回补失败：{re}"));
+            }
             let prev = crate::telemetry::log_trace_id();
             crate::telemetry::set_log_trace_id(&tid);
             crate::applog::error(
@@ -698,7 +927,7 @@ fn run_chat(
                     .shop_id
                     .clone()
                     .ok_or_else(|| (StatusCode::BAD_REQUEST, "shop 上下文需要 shop_id".to_string()))?;
-                services.ask_shop(&id, &message).map_err(err_status)
+                services.ask_shop(&id, &message).map_err(store_status)
             }
             _ => Ok(services.ask_visitor(&req.monster, &message)),
         };
@@ -748,18 +977,19 @@ async fn get_shop(
     State(st): State<ServerState>,
     Path(id): Path<String>,
 ) -> Result<Json<sanguai_domain::Shop>, (StatusCode, String)> {
-    st.services.get_shop(&id).map(Json).map_err(err_status)
+    st.services.get_shop(&id).map(Json).map_err(store_status)
 }
 
 async fn register_shop(
     State(st): State<ServerState>,
     Json(req): Json<RegisterShopRequest>,
 ) -> Result<Json<sanguai_domain::Shop>, (StatusCode, String)> {
-    let new_id = format!("custom-{}", chrono::Local::now().format("%Y%m%d%H%M%S"));
+    // P1-5：秒级时间戳同秒并发会互相覆盖；改用领域层 new_id（毫秒+序号，唯一）。
+    let new_id = sanguai_domain::new_id("custom");
     st.services
         .register_shop(&req, new_id)
         .map(Json)
-        .map_err(err_status)
+        .map_err(store_status)
 }
 
 async fn add_qa(
@@ -767,7 +997,7 @@ async fn add_qa(
     Path(id): Path<String>,
     Json(qa): Json<sanguai_domain::QaEntry>,
 ) -> Result<Json<sanguai_domain::Shop>, (StatusCode, String)> {
-    st.services.add_qa(&id, qa).map(Json).map_err(err_status)
+    st.services.add_qa(&id, qa).map(Json).map_err(store_status)
 }
 
 async fn update_qa(
@@ -778,7 +1008,7 @@ async fn update_qa(
     st.services
         .update_qa(&id, idx, qa)
         .map(Json)
-        .map_err(err_status)
+        .map_err(store_status)
 }
 
 async fn delete_qa(
@@ -788,7 +1018,7 @@ async fn delete_qa(
     st.services
         .delete_qa(&id, idx)
         .map(Json)
-        .map_err(err_status)
+        .map_err(store_status)
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1058,7 +1288,15 @@ async fn support_login(
     State(st): State<ServerState>,
     Json(req): Json<SupportLoginRequest>,
 ) -> Response {
-    match st.support.login(&req) {
+    // P1-16：登录写路径含同步 sled insert+flush（fsync 级延迟），
+    // 不能直接跑在 tokio worker 上——放进 spawn_blocking 再执行。
+    let support = st.support.clone();
+    let result = tokio::task::spawn_blocking(move || support.login(&req))
+        .await
+        .unwrap_or_else(|e| {
+            Err(ApiError::internal(format!("客服登录任务失败：{e}")))
+        });
+    match result {
         Ok(resp) => {
             crate::telemetry::track(EventProps::SupportLogin(SupportLoginProps {
                 site: "support".to_string(),
@@ -1087,6 +1325,8 @@ async fn support_pending(
 ) -> Result<Json<Vec<crate::api_contract::SupportPendingItem>>, (StatusCode, String)> {
     // 回收：接单客服离线 / 超时的先退回队列，保证列表不是死的。
     let reaped = st.support.reap_offline(now_ms());
+    // P2-16：过期 token 后台回收（客服端轮询 pending 时顺带执行）。
+    st.support.reap_expired_tokens();
     for id in &reaped {
         crate::telemetry::track(EventProps::SupportSessionRequeued(
             SupportSessionRequeuedProps {
@@ -1311,7 +1551,12 @@ async fn quota_get(
 /// 消耗一次额度（真实业务里由「产生一次付费能力调用」触发；演示里给显式入口）。
 async fn quota_consume(State(st): State<ServerState>, Query(q): Query<QuotaQuery>) -> Response {
     let shop = q.shop_id.as_deref().unwrap_or(UNBOUND_SHOP);
-    match st.billing.consume_one(shop) {
+    // P1-16：扣额度在锁内做 sled insert+flush，进 spawn_blocking 避免阻塞 executor。
+    let billing = st.billing.clone();
+    let result = tokio::task::spawn_blocking(move || billing.consume_one(shop))
+        .await
+        .unwrap_or_else(|e| Err(ApiError::internal(format!("扣额度任务失败：{e}"))));
+    match result {
         Ok(q) => Json(q).into_response(),
         Err(e) => {
             if e.code == crate::api_contract::code::QUOTA_EXHAUSTED {
@@ -1331,7 +1576,11 @@ async fn create_order(
     State(st): State<ServerState>,
     Json(req): Json<CreateOrderRequest>,
 ) -> Response {
-    match st.billing.create_order(&req.plan_id, req.amount_cents) {
+    match st.billing.create_order(
+        req.shop_id.as_deref().unwrap_or(UNBOUND_SHOP),
+        &req.plan_id,
+        req.amount_cents,
+    ) {
         Ok(o) => {
             crate::telemetry::track(EventProps::OrderCreated(OrderCreatedProps {
                 order_id: o.order_id.clone(),
@@ -1352,7 +1601,12 @@ async fn get_order(State(st): State<ServerState>, Path(id): Path<String>) -> Res
 }
 
 async fn mock_pay(State(st): State<ServerState>, Path(id): Path<String>) -> Response {
-    match st.billing.mock_pay(&id) {
+    // P1-16：支付入账是锁内 sled Batch 原子写 + flush，进 spawn_blocking。
+    let billing = st.billing.clone();
+    let result = tokio::task::spawn_blocking(move || billing.mock_pay(&id))
+        .await
+        .unwrap_or_else(|e| Err(ApiError::internal(format!("支付入账任务失败：{e}"))));
+    match result {
         Ok((o, credited)) => {
             crate::telemetry::track(EventProps::OrderPaid(OrderPaidProps {
                 order_id: o.order_id.clone(),
@@ -1396,8 +1650,9 @@ async fn cancel_order(State(st): State<ServerState>, Path(id): Path<String>) -> 
 }
 
 async fn change_plan(State(st): State<ServerState>, Json(req): Json<PlanChangeRequest>) -> Response {
-    let from = st.billing.quota(UNBOUND_SHOP).map(|q| q.plan_id).unwrap_or_default();
-    match st.billing.change_plan(&req.plan_id) {
+    let shop = req.shop_id.as_deref().unwrap_or(UNBOUND_SHOP);
+    let from = st.billing.quota(shop).map(|q| q.plan_id).unwrap_or_default();
+    match st.billing.change_plan(shop, &req.plan_id) {
         Ok(p) => {
             crate::telemetry::track(EventProps::PlanChanged(PlanChangedProps {
                 from_plan: from,
@@ -1410,7 +1665,7 @@ async fn change_plan(State(st): State<ServerState>, Json(req): Json<PlanChangeRe
 }
 
 /// 业务路由（相对路径）：同一份路由同时挂 `/v1` 与 `/api` 两个前缀。
-fn business_routes() -> Router<ServerState> {
+fn business_routes(state: ServerState) -> Router<ServerState> {
     Router::new()
         .route("/ping", get(ping))
         .route("/chat", post(chat))
@@ -1447,6 +1702,15 @@ fn business_routes() -> Router<ServerState> {
         .route("/quota", get(quota_get))
         // ---- 商家上下文（旁路）：单商家自营，全部按 shop_id 取本店数据 ----
         //     不带客服 token：商家不是客服，不排队、不抢单，只看自己这一家。
+        //     P1-1：商家数据面要求绑定本店的商家 token（X-Merchant-Token），
+        //     与全局应用 token 分开——只有应用 token 的调用方（游客端）进不来。
+        .route("/merchant/token", post(merchant_token_issue))
+        .merge(merchant_routes(state))
+}
+
+/// 商家路由（挂 P1-1 的商家 token 校验中间件）。
+fn merchant_routes(state: ServerState) -> Router<ServerState> {
+    Router::new()
         .route("/merchant/quota", get(merchant_quota))
         .route(
             "/merchant/shops/:shop_id/monster",
@@ -1464,6 +1728,7 @@ fn business_routes() -> Router<ServerState> {
             "/merchant/shops/:shop_id/auto-replies",
             get(merchant_auto_replies),
         )
+        .layer(middleware::from_fn_with_state(state, merchant_guard))
 }
 
 /// 计费管理路由（套餐列表 / 额度消耗 / 下单 / 模拟支付）。
@@ -1506,13 +1771,32 @@ async fn support_request_handler(
             "转人工需要 session_key",
         ));
     }
-    match st.support.request_human(
-        &key,
-        req.shop_id.as_deref().unwrap_or(""),
-        &req.visitor_pseudo,
-        &req.message,
-    ) {
+    // P1-16：转人工写路径含锁内 sled insert+flush，进 spawn_blocking。
+    let support = st.support.clone();
+    let shop_id = req.shop_id.clone().unwrap_or_default();
+    let visitor_pseudo = req.visitor_pseudo.clone();
+    let message = req.message.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        support.request_human(&key, &shop_id, &visitor_pseudo, &message)
+    })
+    .await
+    .unwrap_or_else(|e| Err(ApiError::internal(format!("转人工任务失败：{e}"))));
+    match result {
         Ok(v) => {
+            // P1-11：转人工单轨——/support/request 在状态机里排队的同一刻，
+            // 也把同一张工单（复用会话的 ticket_id）投进商家可见的工单队列，
+            // 商家端 /handoffs 与客服端 /support/pending 看到的是同一件事。
+            if let Err(e) = st.handoffs.push(HandoffTicket {
+                ticket_id: v.ticket_id.clone(),
+                status: "pending".to_string(),
+                shop_id: v.shop_id.clone(),
+                session_id: v.session_id.clone(),
+                channel: "visitor".to_string(),
+                reason: "user_request".to_string(),
+                created_ms: now_ms(),
+            }) {
+                crate::applog::error("转人工", format!("工单镜像入队失败：{}", e.message));
+            }
             // 漏斗串联：顶层 session_id 用游客端的会话键，ts 用客户端点「转人工」的时刻。
             let ts = req.client_ts.unwrap_or_else(now_ms);
             crate::telemetry::track_in_session(
@@ -1533,6 +1817,105 @@ async fn support_request_handler(
 
 // ================= 商家上下文（旁路挂接） =================
 
+/// P1-1：商家路由的统一入口校验——商家 token（`X-Merchant-Token`）
+/// 必须与本店绑定有效（`MerchantStore::verify_token`）。
+///
+/// 之前的口径是「只过全局 X-App-Token、店铺 id 由客户端自报」：
+/// 任何拿到应用 token 的一方都能读写任意店铺的商家数据。
+/// 现在商家数据面要求**绑定这家店的独立 token**：
+/// * 没带 / 不认识 → 401 `MERCHANT_TOKEN_INVALID`；
+/// * token 是别家店的 → 403 `MERCHANT_FORBIDDEN_SHOP`；
+/// * 存储故障 → 500。
+async fn merchant_guard(
+    State(st): State<ServerState>,
+    req: Request<axum::http::Body>,
+    next: Next,
+) -> Response {
+    let token = req
+        .headers()
+        .get("x-merchant-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    // 从路径里取 shop_id（商家路由统一形如 /merchant/shops/{id}/... 或
+    // /merchant/quota?shop_id=…）。axum 的 Path 参数不进中间件，这里从
+    // 原始路径切出来；取不到就按「未绑定」格（与 GET /merchant/quota 的
+    // 缺省口径一致——未绑定格不属于任何商家，任何 token 都不匹配 → 403）。
+    let uri = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
+    let shop_id = merchant_shop_of(&uri, &query);
+    match st.merchant.verify_token(&token, &shop_id) {
+        Ok(_) => next.run(req).await,
+        Err(MerchantAuthError::Missing) => api_err(ApiError::unauthorized(
+            crate::api_contract::code::MERCHANT_TOKEN_INVALID,
+            "商家 token 无效或未提供",
+        )),
+        Err(MerchantAuthError::WrongShop) => api_err(ApiError::forbidden(
+            crate::api_contract::code::MERCHANT_FORBIDDEN_SHOP,
+            "商家 token 与店铺不匹配",
+        )),
+        Err(MerchantAuthError::Store(m)) => {
+            api_err(ApiError::internal(m))
+        }
+    }
+}
+
+/// 从商家路由的路径 / 查询串里解析目标店铺 id。
+fn merchant_shop_of(path: &str, query: &str) -> String {
+    // /merchant/shops/{shop_id}/... （shop_id 已 URL 编码，这里按原始段取）
+    if let Some(rest) = path.strip_prefix("/merchant/shops/") {
+        let seg = rest.split('/').next().unwrap_or("");
+        if let Ok(decoded) = percent_decode(seg) {
+            if !decoded.is_empty() {
+                return decoded;
+            }
+        }
+    }
+    // /merchant/quota?shop_id=...
+    for pair in query.split('&') {
+        let mut kv = pair.splitn(2, '=');
+        if kv.next() == Some("shop_id") {
+            if let Some(v) = kv.next() {
+                if let Ok(decoded) = percent_decode(v) {
+                    return decoded;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// 极简 percent 解码（商家路由的 shop_id 只含本系统生成的 id 与查询串，
+/// 覆盖 %XX 与 `+`→空格 即可，不引额外依赖）。
+fn percent_decode(s: &str) -> Result<String, ()> {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                // 需要 % 后面跟两位十六进制：bytes[i+1] 与 bytes[i+2] 都得在界内。
+                if i + 2 >= bytes.len() {
+                    return Err(());
+                }
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| ())?;
+                let v = u8::from_str_radix(hex, 16).map_err(|_| ())?;
+                out.push(v);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
 /// 商家端顶部额度：套餐名 + 剩余 / 已用 / 总额。
 ///
 /// 与游客那条 `/quota` 不同：这里给商家看完整套餐信息（这家店自己的账）。
@@ -1550,6 +1933,37 @@ async fn merchant_quota(State(st): State<ServerState>, Query(q): Query<QuotaQuer
         })
         .into_response(),
         (Err(e), _) | (_, Err(e)) => api_err(e),
+    }
+}
+
+/// P1-1：商家 token 签发。
+///
+/// 商家注册后（或已注册的店）凭应用 token 调一次 `POST /merchant/token`，
+/// 服务端为该店签发一个独立 token（CSPRNG 生成，幂等：同一家店重复调
+/// 返回同一个 token）。之后所有商家数据面请求带 `X-Merchant-Token`，
+/// 与店铺强绑定：拿别家的 token 访问这家店的数据会被 403 拒绝。
+#[derive(serde::Deserialize)]
+struct MerchantTokenRequest {
+    shop_id: String,
+}
+
+#[derive(serde::Serialize)]
+struct MerchantTokenView {
+    shop_id: String,
+    token: String,
+}
+
+async fn merchant_token_issue(
+    State(st): State<ServerState>,
+    Json(req): Json<MerchantTokenRequest>,
+) -> Response {
+    match st.merchant.issue_token(&req.shop_id) {
+        Ok(token) => Json(MerchantTokenView {
+            shop_id: req.shop_id,
+            token,
+        })
+        .into_response(),
+        Err(e) => api_err(e),
     }
 }
 
@@ -1604,9 +2018,11 @@ async fn merchant_monster_get(
             })
             .into_response()
         }
-        Err(msg) => api_err(ApiError::not_found(
-            crate::api_contract::code::NOT_FOUND,
-            msg,
+        // P1-4：类型化错误——404/400/500 由 StoreError 决定，不再嗅探文案。
+        Err(err) => api_err(ApiError::new(
+            err.http_status(),
+            crate::api_contract::code::STORAGE,
+            err.message,
         )),
     }
 }
@@ -1625,24 +2041,23 @@ async fn merchant_monster_put(
                 format!("店铺 {shop_id} 值班小妖切到 {}（已写回后台）", shop.monster),
             );
             let current = shop.monster.clone();
-            let options = sanguai_domain::monsters()
-                .into_iter()
-                .map(|m| crate::api_contract::MonsterOption {
-                    id: m.id.to_string(),
-                    name: m.name.to_string(),
-                })
-                .collect();
+            // P2-5：PUT 也复用 monster_options()（后台人格表为真源）——
+            // 否则后台加了人设后 GET 给 5 个候选、PUT 只回内置 3 个，
+            // 商家端下拉在保存后凭空少选项；monster_name 同样走 monster_display。
+            let options = monster_options(&st);
+            let name = monster_display(&st, &current);
             Json(crate::api_contract::MerchantMonsterView {
                 shop_id,
-                monster_name: sanguai_domain::monster_by_id(&current).name.to_string(),
+                monster_name: name,
                 monster: current,
                 options,
             })
             .into_response()
         }
-        Err(msg) => api_err(ApiError::bad_request(
-            crate::api_contract::code::BAD_REQUEST,
-            msg,
+        Err(err) => api_err(ApiError::new(
+            err.http_status(),
+            crate::api_contract::code::STORAGE,
+            err.message,
         )),
     }
 }
@@ -1703,10 +2118,17 @@ async fn merchant_session_open(
 ) -> Response {
     let session_id = merchant_session_key(&shop_id);
     let pseudo = format!("merchant:{shop_id}");
-    match st
-        .support
-        .request_human(&session_id, &shop_id, &pseudo, &req.message)
-    {
+    // P1-16：同样持锁落盘，进 spawn_blocking。
+    let support = st.support.clone();
+    let sid = session_id.clone();
+    let shop = shop_id.clone();
+    let message = req.message.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        support.request_human(&sid, &shop, &pseudo, &message)
+    })
+    .await
+    .unwrap_or_else(|e| Err(ApiError::internal(format!("商家转人工任务失败：{e}"))));
+    match result {
         Ok(_) => {
             let _ = st.merchant.set_active_session(&shop_id, &session_id);
             crate::applog::info(
@@ -1738,9 +2160,20 @@ async fn merchant_session_reply(
         ));
     }
     // 第一次人工回复 = 自动接单（waiting_human → human）。
+    // P1-12：接单失败不再吞掉——商家与真人客服对同一会话是**排他**协议：
+    // * 会被 `HANDOFF_ALREADY_CLAIMED` 拒，说明真人客服先接了，商家回复
+    //   直接失败并明说归属（而不是静默丢回复）；
+    // * 状态机非法迁移同样报 409，让人来看。
+    // 只有幂等的重复接单（自己已接）静默通过。
     if let Some(view) = st.support.session_view(&session_id) {
         if view.state == "waiting_human" {
-            let _ = st.support.claim(&session_id, &owner);
+            if let Err(e) = st.support.claim(&session_id, &owner) {
+                crate::applog::error(
+                    "商家",
+                    format!("店铺 {shop_id} 回复前接单失败：{}（会话 {session_id}）", e.message),
+                );
+                return api_err(e);
+            }
         }
     }
     match st.support.reply(&session_id, &owner, text) {
@@ -1845,6 +2278,10 @@ pub fn router_full(
     admin: Arc<crate::platform_admin::PlatformAdmin>,
     traces: Arc<crate::trace::TraceStore>,
 ) -> Router {
+    // P0-4：把计费仓储接到应用层额度端口（`/chat` 的扣减/回补走用例边界）。
+    services.with_billing(Arc::new(BillingQuotaPort {
+        billing: billing.clone(),
+    }));
     router_with_state(ServerState {
         services,
         handoffs,
@@ -1862,6 +2299,10 @@ pub fn router_with_stores(
     support: Arc<SupportStore>,
     billing: Arc<BillingStore>,
 ) -> Router {
+    // P0-4：同 `router_full`，把计费仓储接到应用层额度端口。
+    services.with_billing(Arc::new(BillingQuotaPort {
+        billing: billing.clone(),
+    }));
     router_with_state(ServerState {
         services,
         handoffs: Arc::new(crate::support::HandoffQueue::new()),
@@ -1889,8 +2330,8 @@ pub fn router_with_state(state: ServerState) -> Router {
             crate::admin_api::admin_or_support_auth,
         ));
     let protected = Router::new()
-        .nest("/v1", business_routes())
-        .nest("/api", business_routes())
+        .nest("/v1", business_routes(state.clone()))
+        .nest("/api", business_routes(state.clone()))
         .merge(support_protected)
         .merge(admin_protected)
         .layer(middleware::from_fn_with_state(state.clone(), auth));
@@ -1920,9 +2361,23 @@ pub fn resolve_port() -> u16 {
         .unwrap_or(crate::SERVER_PORT)
 }
 
-/// 监听地址：`0.0.0.0:<resolve_port()>`。
+/// 监听地址：`<resolve_host()>:<resolve_port()>`。
+///
+/// P2-11：监听地址不再写死 `0.0.0.0`——默认仍是全网卡（Windows 双击运行场景
+/// 不变），但部署方可用环境变量 `SANGUAI_HOST` 覆盖（例如 `127.0.0.1` 只监听
+/// 本机，避免把管理接口暴露到不可信网络）；非法值忽略并回退默认。
 pub fn resolve_addr() -> String {
-    format!("0.0.0.0:{}", resolve_port())
+    format!("{}:{}", resolve_host(), resolve_port())
+}
+
+/// 绑定主机（唯一默认值来源）：默认 `0.0.0.0`，环境变量 `SANGUAI_HOST` 可覆盖。
+/// 空串/全空白视为未设置；含端口分隔符的值无效（端口归 `SANGUAI_PORT` 管）。
+fn resolve_host() -> String {
+    std::env::var("SANGUAI_HOST")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.contains(':'))
+        .unwrap_or_else(|| "0.0.0.0".to_string())
 }
 
 pub async fn serve(
@@ -2008,7 +2463,12 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     {
-        // Windows 没有 SIGTERM 语义：进程被结束时无法再执行收尾，这里保持永不触发。
-        std::future::pending::<()>().await
+        // P1-14：Windows 上没有 SIGTERM 语义，但 Ctrl+C（CTRL_C_EVENT /
+        // CTRL_BREAK_EVENT）是有的。之前这里用 `pending()` 永不触发，
+        // 等于优雅停机钩子（sled flush）在 Windows 上从不执行，数据只
+        // 依赖 sled 自身的落盘节奏。现在监听 ctrl_c，Ctrl+C 也能走收尾。
+        tokio::signal::ctrl_c()
+            .await
+            .expect("注册 Ctrl+C 处理器失败");
     }
 }

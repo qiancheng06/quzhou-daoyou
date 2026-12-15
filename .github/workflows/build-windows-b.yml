@@ -294,7 +294,7 @@ jobs:
           write_note visitor  sanguai-visitor.exe  "游客端" $'这一版靠系统中文输入法，主机没装中文输入法时打不出中文（见上面第 3 条）。'
           write_note merchant sanguai-merchant.exe "商家端" $'要先启动 server/ 里的后台。'
           write_note server   sanguai-server.exe   "后台（服务端）" $'先启动它，再打开游客端 / 商家端 / 客服端。'
-          write_note support  sanguai-support.exe  "客服端" $'要先启动 server/ 里的后台；演示账号 kefu / sanxiao123。'
+          write_note support  sanguai-support.exe  "客服端" $'要先启动 server/ 里的后台；账号 kefu 的口令在后台首开空库时随机生成并打印在启动日志。'
 
           fail=0
           for t in visitor:sanguai-visitor merchant:sanguai-merchant server:sanguai-server support:sanguai-support; do

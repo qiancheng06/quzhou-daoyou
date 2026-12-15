@@ -67,6 +67,10 @@ struct ProbeOut {
 fn run_probe(exe: &str, args: &[&str], timeout: Duration) -> ProbeOut {
     let mut child = Command::new(exe)
         .args(args)
+        // probe 内部从环境变量取 app token / 客服口令（P1-2/P0-8），
+        // 与 server 子进程的注入保持同一口径。
+        .env("SANXIAOYAO_APP_TOKEN", "sanguai-demo")
+        .env("SANXIAOYAO_SUPPORT_PASSWORD", "sanxiao123")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -126,6 +130,10 @@ fn three_process_chain_visitor_handoff_support_reply_visitor_receives() {
     let mut server = Command::new(&server_exe)
         .arg("--headless")
         .env("SANGUAI_PORT", port.to_string())
+        // P0-8/P1-2：客服口令与应用 token 走环境变量（CI 注入固定口径；
+        // 本地未注入时 probe 用默认测试口令，token 见 chain_probe conn 默认值）。
+        .env("SANXIAOYAO_SUPPORT_PASSWORD", "sanxiao123")
+        .env("SANXIAOYAO_APP_TOKEN", "sanguai-demo")
         // 事件落盘指到临时目录，不碰 CI 上别的步骤用的目录。
         .env("SANXIAOYAO_RECEIVED_EVENT_DIR", &recv)
         .env("SANXIAOYAO_CONFIG_DIR", tmp.join("cfg"))

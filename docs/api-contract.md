@@ -395,7 +395,7 @@ reasoning / token 用量由服务端在同一 `trace_id` 下另行记录，客�
   `X-App-Token` 仍然照常需要（两层鉴权叠加）。
 - 客服 token 拿不到任何商家管理端点权限；商家 token 也拿不到客服端点。
 
-演示账号：`kefu` / `sanxiao123`（**正式上线前必须换掉**，见第 6 节）。
+客服账号：`kefu`，口令由后台首开时随机生成并打印在启动日志，或经 `SANXIAOYAO_SUPPORT_PASSWORD` 设定（P0-8，代码内不再写死）。
 
 ### 会话状态机（唯一真源：`api_contract::SessionState`）
 
@@ -422,7 +422,7 @@ reasoning / token 用量由服务端在同一 `trace_id` 下另行记录，客�
 `POST /v1/support/login`
 
 ```json
-{ "username": "kefu", "password": "sanxiao123" }
+{ "username": "kefu", "password": "<后台首开随机口令，或 SANXIAOYAO_SUPPORT_PASSWORD 设定值>" }
 ```
 
 `data`：
@@ -711,7 +711,7 @@ cargo test -p sanguai-infrastructure --test api_contract --features http-server
 
 | 项目 | 现状 | 上线前 |
 | --- | --- | --- |
-| 客服演示账号 `kefu` / `sanxiao123` | 硬编码在 `support.rs` | 换成真实账号管理，删除硬编码 |
+| 客服账号 `kefu` 口令 | ~~硬编码在 `support.rs`~~ 已修复（P0-8）：首开随机口令打印到启动日志，或 `SANXIAOYAO_SUPPORT_PASSWORD` 注入 | 已落地 |
 | `mock-pay` / `mock-fail` | 需客服 token；无独立开关，直接可用 | 删除或加开关（默认关） |
 | 客服 token | 内存态，进程重启失效 | 换成持久化会话 / 刷新机制 |
 | 套餐额度 | 内存态 | 落库 + 计费对账 |

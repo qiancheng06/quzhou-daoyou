@@ -38,6 +38,52 @@ impl AiGateway for UnavailableAiGateway {
     }
 }
 
+/// P0-4：额度用例的出站端口（计费属于应用层用例的事务边界，
+/// 但额度存储在基础设施层——这里只定义端口，不引任何基础设施类型）。
+///
+/// * `charge`：一次提问开始前扣一次（判断 + 自增在存储同一把锁里完成）；
+///   额度用尽返回 `QuotaError::Exhausted`，调用方据此回 402，不再把
+///   「额度检查」散在 HTTP 层。
+/// * `refund`：回答失败时把刚扣的一次还回去（失败不占额度）。
+pub trait QuotaRepository: Send + Sync {
+    /// 扣一次额度。返回扣完后的剩余次数（便于观测）。
+    fn charge(&self, shop_id: &str) -> Result<u64, QuotaError>;
+    /// 回补一次额度（失败回滚）。尽力而为：扣不到 0 也算成功。
+    fn refund(&self, shop_id: &str) -> Result<(), QuotaError>;
+}
+
+/// 额度端口的错误语义：应用层只关心「用尽」与「存储故障」两种，
+/// 具体 HTTP 状态码 / 错误码由调用方（接口层）决定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaError {
+    /// 今日额度已用完（按天滚动重置）。
+    Exhausted,
+    /// 计费存储本身故障（锁 / 落盘）。
+    Store(String),
+}
+
+impl std::fmt::Display for QuotaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuotaError::Exhausted => write!(f, "今天的免费次数用完了"),
+            QuotaError::Store(m) => write!(f, "计费存储故障：{m}"),
+        }
+    }
+}
+
+/// 不记账的额度端口（默认装配）：游客端离线模式 / 未接计费存储的
+/// 测试用。任何扣减都成功，永远不触发 402。
+pub struct NoopQuota;
+
+impl QuotaRepository for NoopQuota {
+    fn charge(&self, _shop_id: &str) -> Result<u64, QuotaError> {
+        Ok(u64::MAX)
+    }
+    fn refund(&self, _shop_id: &str) -> Result<(), QuotaError> {
+        Ok(())
+    }
+}
+
 /// 当前时刻（Unix 毫秒）。时钟只在应用层读取，仓储与领域聚合只收时间参数。
 fn now_ms() -> i64 {
     sanguai_domain::now_ms()
@@ -57,6 +103,9 @@ pub struct SanGuaiServices {
     devices: Arc<dyn DeviceRepository>,
     identities: Arc<dyn ShopIdentityRepository>,
     meta: Arc<dyn PlatformMetaRepository>,
+    /// P0-4：额度端口。默认 `NoopQuota`（离线模式 / 未接计费的测试），
+    /// 后端进程组装时用 `with_billing` 换成真的计费仓储。
+    quota: Mutex<Arc<dyn QuotaRepository>>,
     counters: Mutex<HashMap<String, usize>>,
 }
 
@@ -85,8 +134,28 @@ impl SanGuaiServices {
             devices,
             identities,
             meta,
+            quota: Mutex::new(Arc::new(NoopQuota)),
             counters: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// P0-4：后端进程组装时换上真的计费仓储（额度用例的事务边界收进应用层）。
+    /// 用 setter 而不是加构造参数：12 处既有 `SanGuaiServices::new` 调用点
+    /// （11 个测试 + 游客端离线模式）不需要额度记账，保持零改动。
+    pub fn with_billing(&self, repo: Arc<dyn QuotaRepository>) {
+        *self.quota.lock().unwrap() = repo;
+    }
+
+    /// P0-4：一次提问的额度扣减（接口层先调这个，再去跑用例）。
+    /// 「额度判断 + 消耗」收在应用层；NoopQuota（默认 / 离线模式）直接放行。
+    pub fn charge(&self, shop_id: &str) -> Result<u64, QuotaError> {
+        self.quota.lock().unwrap().charge(shop_id)
+    }
+
+    /// P0-4：回答失败时回补刚扣的那一次（失败不占额度）。
+    /// 回补失败不影响主流程，但错误要带回给调用方记日志，不静默吞掉。
+    pub fn refund(&self, shop_id: &str) -> Result<(), QuotaError> {
+        self.quota.lock().unwrap().refund(shop_id)
     }
 
     pub fn config(&self) -> &Arc<dyn ConfigRepository> {
@@ -153,11 +222,14 @@ impl SanGuaiServices {
     // ---------- 商家上下文 ----------
 
     /// 用例：顾客在本店提问
-    pub fn ask_shop(&self, shop_id: &str, message: &str) -> Result<ChatResponse, String> {
+    ///
+    /// P1-4：错误类型化——不再返回裸 String 让 HTTP 层嗅探中文文案，
+    /// 店铺不存在统一是 `StoreError::NotFound`（404）。
+    pub fn ask_shop(&self, shop_id: &str, message: &str) -> Result<ChatResponse, StoreError> {
         let shop = self
             .shops
             .get_shop(shop_id)
-            .ok_or_else(|| format!("店铺不存在：{shop_id}"))?;
+            .ok_or_else(|| StoreError::not_found(format!("店铺不存在：{shop_id}")))?;
         Ok(self.ask(&shop.qa, &shop.monster.clone(), "shop", Some(shop_id), message))
     }
 
@@ -181,10 +253,10 @@ impl SanGuaiServices {
     }
 
     /// 用例：雇小妖注册（生成店铺聚合，老板的问题转占位问答）
-    pub fn register_shop(&self, req: &RegisterShopRequest, new_id: String) -> Result<Shop, String> {
+    pub fn register_shop(&self, req: &RegisterShopRequest, new_id: String) -> Result<Shop, StoreError> {
         let name = req.name.trim().to_string();
         if name.is_empty() {
-            return Err("店铺名不能为空".to_string());
+            return Err(StoreError::invalid("店铺名不能为空"));
         }
         let shop = Shop {
             id: new_id,
@@ -211,27 +283,27 @@ impl SanGuaiServices {
     }
 
     /// 用例：商家维护本店问答（增 / 改 / 删，都以本店聚合为界）
-    pub fn add_qa(&self, shop_id: &str, qa: QaEntry) -> Result<Shop, String> {
+    pub fn add_qa(&self, shop_id: &str, qa: QaEntry) -> Result<Shop, StoreError> {
         let mut shop = self.must_shop(shop_id)?;
         shop.qa.push(qa);
         self.shops.save_shop(shop.clone());
         Ok(shop)
     }
 
-    pub fn update_qa(&self, shop_id: &str, idx: usize, qa: QaEntry) -> Result<Shop, String> {
+    pub fn update_qa(&self, shop_id: &str, idx: usize, qa: QaEntry) -> Result<Shop, StoreError> {
         let mut shop = self.must_shop(shop_id)?;
         if idx >= shop.qa.len() {
-            return Err("问答下标越界".to_string());
+            return Err(StoreError::invalid("问答下标越界"));
         }
         shop.qa[idx] = qa;
         self.shops.save_shop(shop.clone());
         Ok(shop)
     }
 
-    pub fn delete_qa(&self, shop_id: &str, idx: usize) -> Result<Shop, String> {
+    pub fn delete_qa(&self, shop_id: &str, idx: usize) -> Result<Shop, StoreError> {
         let mut shop = self.must_shop(shop_id)?;
         if idx >= shop.qa.len() {
-            return Err("问答下标越界".to_string());
+            return Err(StoreError::invalid("问答下标越界"));
         }
         shop.qa.remove(idx);
         self.shops.save_shop(shop.clone());
@@ -242,9 +314,9 @@ impl SanGuaiServices {
     ///
     /// 走既有 `ShopRepository::save_shop` 聚合保存，并同步店铺标识，
     /// 让游客端的自动发现列表与后台店铺列表同时看到新小妖。
-    pub fn switch_monster(&self, shop_id: &str, monster: &str) -> Result<Shop, String> {
+    pub fn switch_monster(&self, shop_id: &str, monster: &str) -> Result<Shop, StoreError> {
         if !monsters().iter().any(|m| m.id == monster) {
-            return Err(format!("不认识的小妖：{monster}"));
+            return Err(StoreError::invalid(format!("不认识的小妖：{monster}")));
         }
         let mut shop = self.must_shop(shop_id)?;
         if shop.monster == monster {
@@ -262,10 +334,10 @@ impl SanGuaiServices {
         Ok(shop)
     }
 
-    fn must_shop(&self, shop_id: &str) -> Result<Shop, String> {
+    fn must_shop(&self, shop_id: &str) -> Result<Shop, StoreError> {
         self.shops
             .get_shop(shop_id)
-            .ok_or_else(|| format!("店铺不存在：{shop_id}"))
+            .ok_or_else(|| StoreError::not_found(format!("店铺不存在：{shop_id}")))
     }
 
     // ---------- 平台上下文 ----------
@@ -276,7 +348,7 @@ impl SanGuaiServices {
     }
 
     /// 用例：读一家店的完整聚合（商家端维护自己问答用）
-    pub fn get_shop(&self, shop_id: &str) -> Result<Shop, String> {
+    pub fn get_shop(&self, shop_id: &str) -> Result<Shop, StoreError> {
         self.must_shop(shop_id)
     }
 
@@ -419,6 +491,22 @@ impl SanGuaiServices {
         let mut start = start.clone();
         start.device_id = device.device_id.clone();
         let session = self.sessions.start_or_resume(&start)?;
+        // P2-14：把本轮提问落进会话（last_active_ms / turn_count / monster）。
+        // start_or_resume 在「复用当天会话」时也会 +1，与 touch 叠加会双计，
+        // 所以复用路径先回退一次，再由 touch 统一记账；新建会话本身就是第 1 轮，
+        // 不再补 touch（语义：start 记第 1 轮，之后每问一轮 touch 一次）。
+        let session = if session.turn_count > 1 {
+            let mut s = session;
+            s.turn_count -= 1;
+            let touched = self.sessions.touch(&s.id, &s.monster)?;
+            if touched.last_active_ms >= s.last_active_ms {
+                touched
+            } else {
+                s
+            }
+        } else {
+            session
+        };
         Ok(self.ask_inner(
             entries,
             &session.monster,

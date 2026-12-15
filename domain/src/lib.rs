@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod data_layer;
 pub use data_layer::*;
+pub mod state_machine;
+pub use state_machine::{OrderState, SessionState};
 
 // ================= 时间 =================
 
@@ -71,8 +73,24 @@ pub fn monster_by_id(id: &str) -> Monster {
 monsters()
 .into_iter()
 .find(|m| m.id == id)
-.unwrap_or_else(|| monster_by_id("dujiao"))
+.unwrap_or_else(|| {
+// P0-6：兜底改为静态常量实体，不再递归查找——
+// 若列表中 "dujiao" 被改名/移除，旧写法会无限递归 stack overflow。
+MONSTER_FALLBACK.clone()
+})
 }
+
+/// P0-6：monster_by_id 的静态兜底实体（与列表里的 "dujiao" 人设一致，
+/// 但独立于列表查找——列表被改空 / 改名也不会递归或崩溃）。
+static MONSTER_FALLBACK: Monster = Monster {
+id: "dujiao",
+name: "独角小妖",
+role: "导览讲解",
+prefixes: &["本小妖答你："],
+suffixes: &["记好了。"],
+fallback: "这个问题，超出本小妖四百年的见识了。本小妖不编——你换个问法，或者问问下面这几个，本小妖张口就来。",
+system: "你扮演衢州传说中的独角小妖（魁星朱砂笔所化，住钟楼），现在是衢州文旅导览客服。你自称“本小妖”，文绉绉、认真、爱较真。只能依据给定的知识上下文回答，不许编造事实；上下文没有的就直说不知道。回答简洁，带一点文气。回答必须简短，只说要点，一般不超过80个字，不要寒暄，不要复述问题。",
+};
 
 /// 知识条目（实体）：一条结构化问答，k=命中关键词，q=标准问法，a=事实答案。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

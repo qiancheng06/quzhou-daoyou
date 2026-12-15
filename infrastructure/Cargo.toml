@@ -19,6 +19,9 @@ sled = "0.34"
 ureq = { version = "2", features = ["json", "tls"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha2 = "0.10"
+# CSPRNG：token / 盐的唯一熵源（P0-7）。getrandom 走操作系统随机源，
+# 不再用「时钟 + PID + 计数器」的 SHA256 展开（可离线枚举）。
+rand = "0.8"
 axum = { version = "0.7", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"], optional = true }
 sanguai-domain = { path = "../domain" }

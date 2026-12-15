@@ -91,7 +91,7 @@ librime**。自绘键盘打中文时用它；万一这份库起不来，程序�
 ```bash
 ./start.sh visitor    # 游客端（景区公用机：全屏、点选提问）
 ./start.sh merchant   # 商家端
-./start.sh support    # 客服端（演示账号 kefu / sanxiao123）
+./start.sh support    # 客服端（账号 kefu，口令见后台启动日志一次性打印）
 ```
 
 后台必须先起且一直开着，各端才连得上。

@@ -35,6 +35,9 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&d).unwrap();
+    // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
+    // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
     d
 }
 
@@ -157,6 +160,57 @@ fn do_read(resp: Result<ureq::Response, ureq::Error>) -> (u16, serde_json::Value
     let v: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|_| panic!("响应不是 JSON（HTTP {status}）：{text}"));
     (status, v)
+}
+
+/// P1-1：为指定店铺签发商家 token（POST /v1/merchant/token，幂等）。
+fn merchant_token(addr: &str, shop_id: &str) -> String {
+    let (s, v) = post(
+        addr,
+        "/v1/merchant/token",
+        serde_json::json!({ "shop_id": shop_id }),
+    );
+    assert_eq!(s, 200, "商家 token 签发失败：{v}");
+    v["data"]["token"].as_str().unwrap().to_string()
+}
+
+/// 带商家 token 的 GET（商家数据面：X-Merchant-Token 必须与本店绑定）。
+fn get_merchant(addr: &str, path: &str, token: &str) -> (u16, serde_json::Value) {
+    do_read(
+        ureq::get(&format!("http://{addr}{path}"))
+            .set("X-App-Token", DEFAULT_TOKEN)
+            .set("X-Merchant-Token", token)
+            .call(),
+    )
+}
+
+/// 带商家 token 的 PUT。
+fn put_merchant(
+    addr: &str,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    do_read(
+        ureq::put(&format!("http://{addr}{path}"))
+            .set("X-App-Token", DEFAULT_TOKEN)
+            .set("X-Merchant-Token", token)
+            .send_json(body),
+    )
+}
+
+/// 带商家 token 的 POST。
+fn post_merchant(
+    addr: &str,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    do_read(
+        ureq::post(&format!("http://{addr}{path}"))
+            .set("X-App-Token", DEFAULT_TOKEN)
+            .set("X-Merchant-Token", token)
+            .send_json(body),
+    )
 }
 
 fn login(addr: &str, user: &str, pass: &str) -> (u16, serde_json::Value) {
@@ -619,6 +673,75 @@ fn put(addr: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Val
     )
 }
 
+/// 无商家 token 打商家数据面：应被 401（P1-1：只有应用 token 进不来）。
+#[test]
+fn merchant_endpoints_require_merchant_token() {
+    let srv = start_server("mch_guard");
+    let (s, v) = post(
+        &srv.addr,
+        "/v1/shops",
+        serde_json::json!({
+            "name": "商家守卫测试铺",
+            "type": "特产零售",
+            "monster": "baibu",
+            "phone": "0570-1111111",
+            "questions": []
+        }),
+    );
+    assert_eq!(s, 200, "{v}");
+    let shop_id = v["data"]["id"].as_str().unwrap().to_string();
+
+    // 1) 不带 X-Merchant-Token：401 + MERCHANT_TOKEN_INVALID。
+    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_id}"));
+    assert_eq!(s, 401, "{v}");
+    assert_eq!(
+        v["code"].as_u64().unwrap(),
+        code::MERCHANT_TOKEN_INVALID as u64
+    );
+
+    // 2) 拿别家的 token 访问这家店：403 + MERCHANT_FORBIDDEN_SHOP。
+    //    先注册第二家，给第二家签 token。
+    std::thread::sleep(Duration::from_millis(1100));
+    let (s, v) = post(
+        &srv.addr,
+        "/v1/shops",
+        serde_json::json!({
+            "name": "商家守卫测试铺乙",
+            "type": "特产零售",
+            "monster": "baibu",
+            "phone": "0570-2222222",
+            "questions": []
+        }),
+    );
+    assert_eq!(s, 200, "{v}");
+    let shop_b = v["data"]["id"].as_str().unwrap().to_string();
+    let tok_b = merchant_token(&srv.addr, &shop_b);
+    let (s, v) = get_merchant(
+        &srv.addr,
+        &format!("/v1/merchant/quota?shop_id={shop_id}"),
+        &tok_b,
+    );
+    assert_eq!(s, 403, "{v}");
+    assert_eq!(
+        v["code"].as_u64().unwrap(),
+        code::MERCHANT_FORBIDDEN_SHOP as u64
+    );
+
+    // 3) 本家 token 正常通，且 token 幂等（重复签发同一个）。
+    let tok_a = merchant_token(&srv.addr, &shop_id);
+    assert_eq!(tok_a, merchant_token(&srv.addr, &shop_id));
+    let (s, v) = get_merchant(
+        &srv.addr,
+        &format!("/v1/merchant/quota?shop_id={shop_id}"),
+        &tok_a,
+    );
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["data"]["quota_total"],
+        v["data"]["quota_used"].as_u64().unwrap() + v["data"]["quota_remaining"].as_u64().unwrap()
+    );
+}
+
 #[test]
 fn merchant_endpoints_write_back_to_backend() {
     let srv = start_server("merchant");
@@ -637,10 +760,16 @@ fn merchant_endpoints_write_back_to_backend() {
     assert_eq!(s, 200, "{v}");
     let shop_id = v["data"]["id"].as_str().unwrap().to_string();
     assert_eq!(v["data"]["monster"], "baibu");
+    // P1-1：商家数据面要求本店 token，先签发（幂等）。
+    let mch_tok = merchant_token(&srv.addr, &shop_id);
 
     // 2) 商家额度：套餐名 / 总额 / 已用 / 剩余都来自后台计费存储。
     //    额度按店记，所以商家端带本店 id 拉。
-    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_id}"));
+    let (s, v) = get_merchant(
+        &srv.addr,
+        &format!("/v1/merchant/quota?shop_id={shop_id}"),
+        &mch_tok,
+    );
     assert_eq!(s, 200, "{v}");
     let total = v["data"]["quota_total"].as_u64().unwrap();
     let used = v["data"]["quota_used"].as_u64().unwrap();
@@ -649,25 +778,28 @@ fn merchant_endpoints_write_back_to_backend() {
     assert_eq!(total, used + remain, "剩余 + 已用必须等于总额：{v}");
 
     // 3) 换小妖：写回店铺聚合，再读回来是新的那只。
-    let (s, v) = put(
+    let (s, v) = put_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/monster"),
+        &mch_tok,
         serde_json::json!({ "monster": "yaguai" }),
     );
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["monster"], "yaguai");
     let (_, v) = get(&srv.addr, &format!("/v1/shops/{shop_id}"));
     assert_eq!(v["data"]["monster"], "yaguai", "店铺聚合里的小妖应已改：{v}");
-    let (_, v) = get(
+    let (_, v) = get_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/monster"),
+        &mch_tok,
     );
     assert_eq!(v["data"]["monster"], "yaguai");
     assert!(v["data"]["options"].as_array().unwrap().len() >= 3);
     // 不认识的小妖要给确定错误码，不能静默接受。
-    let (s, v) = put(
+    let (s, v) = put_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/monster"),
+        &mch_tok,
         serde_json::json!({ "monster": "不存在的妖" }),
     );
     assert_eq!(s, 400, "{v}");
@@ -686,9 +818,10 @@ fn merchant_endpoints_write_back_to_backend() {
     );
     assert_eq!(s, 200, "{v}");
     assert!(!v["data"]["answer"].as_str().unwrap().is_empty());
-    let (s, v) = get(
+    let (s, v) = get_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/auto-replies?limit=20"),
+        &mch_tok,
     );
     assert_eq!(s, 200, "{v}");
     let recs = v["data"].as_array().unwrap();
@@ -700,25 +833,28 @@ fn merchant_endpoints_write_back_to_backend() {
     assert!(!hit["answer"].as_str().unwrap().is_empty());
 
     // 5) 未开会话时 GET 会话是 bot（合成视图），不是 404。
-    let (s, v) = get(
+    let (s, v) = get_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/session"),
+        &mch_tok,
     );
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["state"], "bot");
 
     // 6) 点转人工：bot → waiting_human。后台状态必须真的变了。
-    let (s, v) = post(
+    let (s, v) = post_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/session"),
+        &mch_tok,
         serde_json::json!({ "shop_id": shop_id, "message": "能寄快递吗" }),
     );
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["state"], "waiting_human");
     assert_eq!(v["data"]["last_message_summary"], "能寄快递吗");
-    let (_, v) = get(
+    let (_, v) = get_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/session"),
+        &mch_tok,
     );
     assert_eq!(v["data"]["state"], "waiting_human");
     // 客服端待接待列表里也应出现这条（同一份 SupportStore）。
@@ -735,9 +871,10 @@ fn merchant_endpoints_write_back_to_backend() {
     );
 
     // 7) 商家发第一句：waiting_human → human（自动接单），后台回写并读得回来。
-    let (s, v) = post(
+    let (s, v) = post_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/reply"),
+        &mch_tok,
         serde_json::json!({ "text": "能寄，顺丰次日达" }),
     );
     assert_eq!(s, 200, "{v}");
@@ -745,9 +882,10 @@ fn merchant_endpoints_write_back_to_backend() {
     let replies = v["data"]["replies"].as_array().unwrap();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["text"], "能寄，顺丰次日达");
-    let (_, v) = get(
+    let (_, v) = get_merchant(
         &srv.addr,
         &format!("/v1/merchant/shops/{shop_id}/session"),
+        &mch_tok,
     );
     assert_eq!(v["data"]["state"], "human");
 
@@ -832,13 +970,13 @@ fn quota_is_isolated_between_shops() {
     assert_eq!(a_ok, 20, "每店每天 20 次：A 店应正好问满 20 次，实际 {a_ok}");
 
     // A 店已用 20、剩余 0。
-    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_a}"));
+    let (s, v) = get_merchant(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_a}"), &tok_a);
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["quota_used"], 20, "A 店应记满 20 次：{v}");
     assert_eq!(v["data"]["quota_remaining"], 0);
 
     // B 店没问过：额度一点没被占，仍然能正常提问。
-    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_b}"));
+    let (s, v) = get_merchant(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_b}"), &tok_b);
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["quota_used"], 0, "B 店不应被 A 店占额度：{v}");
     assert_eq!(
@@ -856,12 +994,12 @@ fn quota_is_isolated_between_shops() {
         }),
     );
     assert_eq!(s, 200, "A 店打满后 B 店必须还能问：{v}");
-    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_b}"));
+    let (s, v) = get_merchant(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_b}"), &tok_b);
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["quota_used"], 1, "B 店只该记自己这 1 次：{v}");
 
     // A 店还是满的，不会被 B 店「蹭」出额度。
-    let (s, v) = get(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_a}"));
+    let (s, v) = get_merchant(&srv.addr, &format!("/v1/merchant/quota?shop_id={shop_a}"), &tok_a);
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["data"]["quota_used"], 20, "A 店应保持 20：{v}");
 }

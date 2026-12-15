@@ -21,6 +21,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// 与 boot() 注入的 SANXIAOYAO_APP_TOKEN 一致（P1-2：服务端 token 不再写死）。
 const APP_TOKEN: &str = "sanguai-demo";
 
 fn server_exe() -> String {
@@ -78,6 +79,9 @@ fn boot(exe: &str, data_dir: &std::path::Path, port: u16, log: &std::path::Path)
         .arg("--headless")
         .env("SANGUAI_PORT", port.to_string())
         .env("SANXIAOYAO_DATA_DIR", data_dir)
+        // P0-8/P1-2：客服口令与应用 token 不再写死，测试统一走环境变量注入。
+        .env("SANXIAOYAO_SUPPORT_PASSWORD", "sanxiao123")
+        .env("SANXIAOYAO_APP_TOKEN", "sanguai-demo")
         // `cargo test` 会给**测试进程**设 `LD_LIBRARY_PATH=target/debug/deps`，
         // 子进程会继承它，于是分发包里的 exe 去加载 debug 版 `libsanguai_*.so`，
         // 和 release 版二进制混搭后起不来（CI 上表现为「60 秒没就绪」且日志为空）。
@@ -156,6 +160,27 @@ fn get_support(port: u16, path: &str, token: &str) -> (u16, serde_json::Value) {
     )
 }
 
+/// P1-1：带商家 token 的 GET（商家数据面）。
+fn get_merchant(port: u16, path: &str, token: &str) -> (u16, serde_json::Value) {
+    read(
+        ureq::get(&format!("http://127.0.0.1:{port}{path}"))
+            .set("X-App-Token", APP_TOKEN)
+            .set("X-Merchant-Token", token)
+            .call(),
+    )
+}
+
+/// P1-1：签发本店商家 token（重启前后各调一次：幂等 + 落盘后仍可用）。
+fn issue_merchant_token(port: u16, shop_id: &str) -> String {
+    let (st, v) = post(
+        port,
+        "/v1/merchant/token",
+        serde_json::json!({ "shop_id": shop_id }),
+    );
+    assert_eq!(st, 200, "商家 token 签发失败：{v}");
+    v["data"]["token"].as_str().unwrap().to_string()
+}
+
 fn post(port: u16, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
     read(
         ureq::post(&format!("http://127.0.0.1:{port}{path}"))
@@ -211,10 +236,13 @@ fn state_survives_real_process_restart_on_same_data_dir() {
 
     // 额度：POST /v1/quota/consume?shop_id=...（带客服 token，走 billing_admin_routes）。
     // 先把 token 拿到手，再按真实接线调用。
+    // P0-8：口令不写死，取环境变量（boot() 已注入），缺省回退测试固定口令。
+    let support_pwd = std::env::var("SANXIAOYAO_SUPPORT_PASSWORD")
+        .unwrap_or_else(|_| sanguai_infrastructure::support::DEMO_SUPPORT_PASSWORD.to_string());
     let (st, login) = post(
         port1,
         "/v1/support/login",
-        serde_json::json!({ "username": "kefu", "password": "sanxiao123" }),
+        serde_json::json!({ "username": "kefu", "password": support_pwd }),
     );
     assert_eq!(st, 200, "客服登录失败：{login}");
     let token = login["data"]["token"]
@@ -254,6 +282,9 @@ fn state_survives_real_process_restart_on_same_data_dir() {
     );
     assert_eq!(st, 200, "消耗额度失败：{quota}");
     assert_eq!(quota["data"]["quota_used"], 1);
+
+    // P1-1：本店商家 token 在重启前签发一次（sled 落盘），重启后仍然可用。
+    let mch_tok = issue_merchant_token(port1, shop_id);
 
     let (st, ticket) = post(
         port1,
@@ -310,8 +341,12 @@ fn state_survives_real_process_restart_on_same_data_dir() {
     );
 
     // 3) 计费额度：按店记的已用次数还是 1。
-    let (st, quota) = get(port2, &format!("/v1/merchant/quota?shop_id={shop_id}"));
-    assert_eq!(st, 200, "重启后读额度失败：{quota}");
+    let (st, quota) = get_merchant(
+        port2,
+        &format!("/v1/merchant/quota?shop_id={shop_id}"),
+        &mch_tok,
+    );
+    assert_eq!(st, 200, "重启后读额度失败（商家 token 应存活）：{quota}");
     assert_eq!(
         quota["data"]["quota_used"], 1,
         "重启后额度已用次数不对：{quota}"

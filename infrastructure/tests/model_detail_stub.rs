@@ -53,6 +53,9 @@ fn tmp_dir(tag: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&d).unwrap();
+    // P1-2：app token 不再写死，测试统一注入 SANXIAOYAO_APP_TOKEN，
+    // 与用例里 DEFAULT_TOKEN 常量的断言口径保持一致。
+    std::env::set_var("SANXIAOYAO_APP_TOKEN", "sanguai-demo");
     d
 }
 

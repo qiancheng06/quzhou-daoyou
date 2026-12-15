@@ -39,7 +39,7 @@
 
 | 条目 | 状态 | 证据 | 怎么自己验 |
 | --- | --- | --- | --- |
-| 16. 客服账号体系：密码存哈希、不进日志；与商家权限隔离 | 做到 | `infrastructure/src/support.rs`（PBKDF2 现算哈希比较）、`:266 TOKEN_TTL_MS`（12h）；`http_server.rs:640 support_auth`；`support/src/main.rs:387` 界面上写明隔离 | 起后台 → 开客服端 → 用 `kefu` / `sanxiao123` 登录；再看 `support\logs` 里的日志，密码不会出现 |
+| 16. 客服账号体系：密码存哈希、不进日志；与商家权限隔离 | 做到 | `infrastructure/src/support.rs`（PBKDF2 现算哈希比较）、`:266 TOKEN_TTL_MS`（12h）；`http_server.rs:640 support_auth`；`support/src/main.rs:387` 界面上写明隔离 | 起后台 → 开客服端 → 用 `kefu` / 首开随机口令（或 `SANXIAOYAO_SUPPORT_PASSWORD`）登录；再看 `support\logs` 里的日志，密码不会出现 |
 | 17. `GET /v1/support/pending` 按等待时长倒序 | 部分 | 形状断言在 `tests/support_billing.rs:570 pending_list_shape_is_stable`；**精确排序**只在 `support.rs` 单测里，CI 集成没硬断言（Windows 计时抖动） | 客服端登录后看「待接待」列表；但「先来的一定在前」这一条 CI 没有硬证据 |
 | 18. 转人工状态机 + 非法迁移返回确定错误码 | 做到 | `api_contract::code::{HANDOFF_ILLEGAL_STATE 40902, HANDOFF_ALREADY_CLAIMED 40903}`；用例 `illegal_state_transitions_are_rejected_with_codes` | 看 `Integration tests (support + billing)` 步骤通过即可 |
 | 19. 客服回复能推回游客端 | 做到 | `/v1/support/{session_id}/reply` → 游客端 `/v1/visitor/messages`；用例 `full_chain_visitor_handoff_support_reply_visitor_receives` | 按第四节演示：游客说「转人工」，客服端接单后回一句，游客端 2 秒内出现「人工客服」气泡 |
@@ -199,7 +199,7 @@ SanXiaoYao-Windows-A-内嵌输入法\
 
 1. 游客端输入框里打一句普通问题（例如「衢州有什么好吃的」），回车 → 小妖回一段回答。
 2. 再打一句带「**人工**」的话（例如「我要找人工」），回车 → 游客端会提示已进入人工队列。
-3. 切到客服端，用账号 **`kefu`** / 密码 **`sanxiao123`** 登录。
+3. 切到客服端，用账号 **`kefu`** / 密码 **首开随机口令**（后台启动日志一次性打印，或 `SANXIAOYAO_SUPPORT_PASSWORD` 设定）登录。
 4. 左侧「待接待」里能看到刚才那个会话，点「**接单**」。
 5. 在该会话下方的回复框里打「您好，我是人工客服」，点发送。
 6. 切回游客端，2 秒内会出现一个标着「**人工客服**」的气泡。
@@ -225,7 +225,7 @@ SanXiaoYao-Windows-A-内嵌输入法\
    「上线前必须处理的演示项」。
 2. **`mock-pay` / `mock-fail` 没有独立开关**：拿到客服 token 就能调通。
    文档已写明「仅演示用，上线前必须删除或加开关」。
-3. **客服账号是硬编码演示账号**（`kefu` / `sanxiao123`），密码只存哈希、不进日志，
+3. **客服账号是硬编码演示账号**（`kefu`，口令首开随机生成，P0-8），密码只存哈希、不进日志，
    但账号本身没有管理界面，也不能自助改密。
 4. **`pending` 列表的精确排序**没有在 CI 集成里硬断言（Windows 计时抖动会让
    「谁先来」在毫秒级上不稳），只断言了列表形状；精确顺序靠 `support.rs` 单测。

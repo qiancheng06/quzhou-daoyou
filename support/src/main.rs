@@ -422,7 +422,7 @@ impl SupportApp {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("演示账号：kefu / sanxiao123（密码只在内存里做哈希校验，不落库、不进日志）")
+                    RichText::new("客服账号：kefu（口令由服务端首开时随机生成并打印在启动日志，或经 SANXIAOYAO_SUPPORT_PASSWORD 设定；不在本程序里写死）")
                         .size(12.0)
                         .color(kit::C_GREY),
                 );
