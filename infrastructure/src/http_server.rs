@@ -151,7 +151,7 @@ async fn envelope(req: Request<axum::body::Body>, next: Next) -> Response {
         Err(e) => {
             crate::applog::error("接口", format!("响应体读取失败（{method} {path}）：{e}"));
             // 500 + 统一错误外壳（用本请求的 request_id，保持可对账）。
-            let body_bytes = crate::api_contract::ApiError::internal(
+            let err_env = crate::api_contract::ApiError::internal(
                 "响应体读取失败，响应可能不完整",
             )
             .to_envelope(&rid);
@@ -1554,6 +1554,7 @@ async fn quota_consume(State(st): State<ServerState>, Query(q): Query<QuotaQuery
     // P1-16：扣额度在锁内做 sled insert+flush，进 spawn_blocking 避免阻塞 executor。
     // shop 拷成 owned：闭包要求 'static，不能借 Query 的字符串。
     let shop = q.shop_id.clone().unwrap_or_else(|| UNBOUND_SHOP.to_string());
+    let shop_for_track = shop.clone();
     let billing = st.billing.clone();
     let result = tokio::task::spawn_blocking(move || billing.consume_one(&shop))
         .await
@@ -1562,7 +1563,7 @@ async fn quota_consume(State(st): State<ServerState>, Query(q): Query<QuotaQuery
         Ok(q) => Json(q).into_response(),
         Err(e) => {
             if e.code == crate::api_contract::code::QUOTA_EXHAUSTED {
-                let q = st.billing.quota(&shop).ok();
+                let q = st.billing.quota(&shop_for_track).ok();
                 crate::telemetry::track(EventProps::QuotaExhausted(QuotaExhaustedProps {
                     plan_id: q.as_ref().map(|v| v.plan_id.clone()).unwrap_or_default(),
                     quota_total: q.as_ref().map(|v| v.quota_total).unwrap_or(0),
@@ -1622,8 +1623,8 @@ async fn mock_pay(State(st): State<ServerState>, Path(id): Path<String>) -> Resp
         }
         Err(e) => {
             crate::telemetry::track(EventProps::OrderFailed(OrderFailedProps {
-                order_id: id.clone(),
                 order_id: id_for_track,
+                reason: "illegal_state".to_string(),
                 code: e.code,
             }));
             api_err(e)
