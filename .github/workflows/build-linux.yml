@@ -373,6 +373,8 @@ jobs:
           export SANXIAOYAO_RECEIVED_EVENT_DIR="$recv"
           export SANXIAOYAO_EVENT_DIR="$probedir/events"
           export SANGUAI_HEADLESS=1
+          export SANXIAOYAO_APP_TOKEN="ci-sanguai-demo-0123456789abcdef"
+          export SANGUAI_ADMIN_PASSWORD="ci-sanguai-admin-0123456789abcdef"
           export SANGUAI_PORT="$port"
           # 故意不设 LD_LIBRARY_PATH：可执行文件必须靠 rpath 自己找到 .so。
           unset LD_LIBRARY_PATH || true
@@ -443,12 +445,12 @@ jobs:
           echo "==== 日志落盘原件检查通过（打码 / 原文 / 故障原文） ===="
 
           login="$(curl -fsS -X POST "http://127.0.0.1:$port/v1/admin/login" \
-            -H 'X-App-Token: sanguai-demo' -H 'Content-Type: application/json' \
-            -d '{"username":"admin","password":"admin123"}')"
+            -H 'X-App-Token: ci-sanguai-demo-0123456789abcdef' -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"ci-sanguai-admin-0123456789abcdef"}')"
           admin_token="$(python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["token"])' <<<"$login")"
           if [ -z "$admin_token" ]; then echo "管理员登录失败：$login" >&2; exit 1; fi
           curl -fsS "http://127.0.0.1:$port/v1/admin/logs?app=log_probe&level=warning&limit=50" \
-            -H 'X-App-Token: sanguai-demo' -H "X-Admin-Token: $admin_token" >"$work/logs.json"
+            -H 'X-App-Token: ci-sanguai-demo-0123456789abcdef' -H "X-Admin-Token: $admin_token" >"$work/logs.json"
           python3 - "$work/logs.json" <<'PY'
           import json,sys
           v=json.load(open(sys.argv[1]))
@@ -465,7 +467,7 @@ jobs:
           tid="e2e-log-chain-$(date +%s%3N)"
           curl -fsS -D "$work/chat.hdr" -o "$work/chat.json" -X POST \
             "http://127.0.0.1:$port/v1/chat" \
-            -H 'X-App-Token: sanguai-demo' -H "X-Trace-Id: $tid" -H 'X-Client: visitor' \
+            -H 'X-App-Token: ci-sanguai-demo-0123456789abcdef' -H "X-Trace-Id: $tid" -H 'X-Client: visitor' \
             -H 'Content-Type: application/json' \
             -d '{"context":"visitor","monster":"dujiao","message":"胡柚怎么保存更久？","session_id":"e2e-log-session"}'
           echo_hdr="$(grep -i '^x-trace-id:' "$work/chat.hdr" | tr -d '\r' | awk '{print $2}' | head -n1)"
@@ -473,7 +475,7 @@ jobs:
           if [ "$echo_hdr" != "$tid" ]; then echo "响应头没回传客户端 trace_id：$echo_hdr" >&2; exit 1; fi
 
           curl -fsS "http://127.0.0.1:$port/v1/admin/traces/$tid" \
-            -H 'X-App-Token: sanguai-demo' -H "X-Admin-Token: $admin_token" >"$work/trace.json"
+            -H 'X-App-Token: ci-sanguai-demo-0123456789abcdef' -H "X-Admin-Token: $admin_token" >"$work/trace.json"
           cat "$work/trace.json"
           python3 - "$work/trace.json" "$tid" <<'PY'
           import json,sys

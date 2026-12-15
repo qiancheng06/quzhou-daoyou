@@ -1225,9 +1225,10 @@ jobs:
           $env:SANXIAOYAO_RECEIVED_EVENT_DIR = $recv
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
-          # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
+          # P1-2/P0-8：app token、客服口令、管理员密码不再依赖代码内默认值，CI 用环境变量注入固定口径。
           $env:SANXIAOYAO_APP_TOKEN = "ci-sanguai-demo-0123456789abcdef"
           $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
+          $env:SANGUAI_ADMIN_PASSWORD = "ci-sanguai-admin-0123456789abcdef"
 
           # 先整包重编（与三端同一套特性、同一份 dll），并刷新分发包里的 dll，
           # 保证 server 进程与 log_probe 进程加载的是同一份 infrastructure。
@@ -1329,7 +1330,7 @@ jobs:
           # 后台接口能查（管理员登录 → 按 app / level / q 筛）。
           $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/login" -Method Post `
             -Headers @{ "X-App-Token" = "ci-sanguai-demo-0123456789abcdef" } -ContentType "application/json" `
-            -Body (@{ username = "admin"; password = "admin123" } | ConvertTo-Json)
+            -Body (@{ username = "admin"; password = "ci-sanguai-admin-0123456789abcdef" } | ConvertTo-Json)
           $adminToken = $login.data.token
           if (-not $adminToken) { throw "管理员登录失败：$($login | ConvertTo-Json -Compress)" }
           $lst = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/admin/logs?app=log_probe&level=warning&limit=50" `
@@ -1415,7 +1416,7 @@ jobs:
           Write-Host "==== 追踪详情通过：分段=$($rec.fault_stage) 用户问题原文保留=$($rec.question) ===="
 
           try { $srv.Kill() } catch {}
-          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD -ErrorAction SilentlyContinue
+          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD, Env:SANGUAI_ADMIN_PASSWORD -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force $recv, $cfgid, $probedir -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "dist/server/logs" -ErrorAction SilentlyContinue
           Write-Host "==== 日志全量回传端到端通过（真进程、真落盘、真打码、后台可查） ===="
