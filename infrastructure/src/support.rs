@@ -960,7 +960,7 @@ impl SupportStore {
         let expired: Vec<String> = g
             .token_issued
             .iter()
-            .filter(|(t, issued)| now.saturating_sub(**issued) > TOKEN_TTL_MS)
+            .filter(|(_t, issued)| now.saturating_sub(**issued) > TOKEN_TTL_MS)
             .map(|(t, _)| t.clone())
             .collect();
         for t in &expired {
@@ -1833,7 +1833,7 @@ impl MerchantStore {
         let bound = g
             .tokens
             .iter()
-            .find(|(_, t)| t.eq(token.trim()))
+            .find(|(_, t)| t.as_str() == token.trim())
             .map(|(sid, _)| sid.clone())
             .ok_or(MerchantAuthError::Missing)?;
         if bound == shop_id.trim() {

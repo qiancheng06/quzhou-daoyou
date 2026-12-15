@@ -154,9 +154,8 @@ async fn envelope(req: Request<axum::body::Body>, next: Next) -> Response {
             let body_bytes = crate::api_contract::ApiError::internal(
                 "响应体读取失败，响应可能不完整",
             )
-            .to_envelope(&rid)
-            .to_vec()
-            .unwrap_or_default();
+            .to_envelope(&rid);
+            let body_bytes = serde_json::to_vec(&err_env).unwrap_or_default();
             let mut resp = Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
                 .body(axum::body::Body::from(body_bytes))
@@ -645,7 +644,7 @@ async fn ping(
 async fn chat(
     State(st): State<ServerState>,
     headers: axum::http::HeaderMap,
-    Json(req): Json<ChatRequest>,
+    Json(mut req): Json<ChatRequest>,
 ) -> Result<Response, (StatusCode, String)> {
     // 全链路追踪：客户端可用 X-Trace-Id 传入（没有就服务端生成），
     // 客户端标识（游客/商家/客服）用 X-Client，缺省按 context 推断。
@@ -769,6 +768,8 @@ async fn chat(
         }
     }
     let services = st.services.clone();
+    // 失败回滚用的句柄单独拷一份：services 会随闭包移进 spawn_blocking。
+    let services_refund = st.services.clone();
     // 服务端也记一条：上下文 / 角色 / 字数 / 原话（不记设备 id 等标识）。
     // 带上 trace_id：后台能把这条日志与同一次提问的追踪串起来。
     // 只在这一行日志前后临时挂上 / 还原，别把这根线程后面的别的请求串上。
@@ -872,7 +873,7 @@ async fn chat(
     })
     .inspect_err({
         let tid = trace_id.clone();
-        let services = services.clone();
+        let services = services_refund.clone();
         let quota_shop = quota_shop.clone();
         move |(code, msg)| {
             // P0-4：回答失败回滚额度——刚扣的那一次还回去（失败不占额度）。
@@ -1550,17 +1551,18 @@ async fn quota_get(
 
 /// 消耗一次额度（真实业务里由「产生一次付费能力调用」触发；演示里给显式入口）。
 async fn quota_consume(State(st): State<ServerState>, Query(q): Query<QuotaQuery>) -> Response {
-    let shop = q.shop_id.as_deref().unwrap_or(UNBOUND_SHOP);
     // P1-16：扣额度在锁内做 sled insert+flush，进 spawn_blocking 避免阻塞 executor。
+    // shop 拷成 owned：闭包要求 'static，不能借 Query 的字符串。
+    let shop = q.shop_id.clone().unwrap_or_else(|| UNBOUND_SHOP.to_string());
     let billing = st.billing.clone();
-    let result = tokio::task::spawn_blocking(move || billing.consume_one(shop))
+    let result = tokio::task::spawn_blocking(move || billing.consume_one(&shop))
         .await
         .unwrap_or_else(|e| Err(ApiError::internal(format!("扣额度任务失败：{e}"))));
     match result {
         Ok(q) => Json(q).into_response(),
         Err(e) => {
             if e.code == crate::api_contract::code::QUOTA_EXHAUSTED {
-                let q = st.billing.quota(shop).ok();
+                let q = st.billing.quota(&shop).ok();
                 crate::telemetry::track(EventProps::QuotaExhausted(QuotaExhaustedProps {
                     plan_id: q.as_ref().map(|v| v.plan_id.clone()).unwrap_or_default(),
                     quota_total: q.as_ref().map(|v| v.quota_total).unwrap_or(0),
@@ -1603,6 +1605,7 @@ async fn get_order(State(st): State<ServerState>, Path(id): Path<String>) -> Res
 async fn mock_pay(State(st): State<ServerState>, Path(id): Path<String>) -> Response {
     // P1-16：支付入账是锁内 sled Batch 原子写 + flush，进 spawn_blocking。
     let billing = st.billing.clone();
+    let id_for_track = id.clone();
     let result = tokio::task::spawn_blocking(move || billing.mock_pay(&id))
         .await
         .unwrap_or_else(|e| Err(ApiError::internal(format!("支付入账任务失败：{e}"))));
@@ -1620,7 +1623,7 @@ async fn mock_pay(State(st): State<ServerState>, Path(id): Path<String>) -> Resp
         Err(e) => {
             crate::telemetry::track(EventProps::OrderFailed(OrderFailedProps {
                 order_id: id.clone(),
-                reason: "illegal_state".to_string(),
+                order_id: id_for_track,
                 code: e.code,
             }));
             api_err(e)
@@ -1828,7 +1831,7 @@ async fn support_request_handler(
 /// * 存储故障 → 500。
 async fn merchant_guard(
     State(st): State<ServerState>,
-    req: Request<axum::http::Body>,
+    req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
     let token = req

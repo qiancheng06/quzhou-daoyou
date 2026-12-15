@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::api_contract::{code, ApiError};
-use crate::support::{hash_password, rand_hex, verify_password};
+use crate::support::{hash_password, verify_password};
 
 /// 管理员登录有效期（演示口径：8 小时）。
 pub const ADMIN_TOKEN_TTL_MS: i64 = 8 * 60 * 60 * 1000;

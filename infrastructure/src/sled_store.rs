@@ -344,7 +344,7 @@ impl SledPlatformStore {
             (None, None) => return self.all_p2_logs(),
         };
         self.t_logs
-            .range::<std::ops::Bound<Vec<u8>>, _>((lo, hi))
+            .range::<Vec<u8>, _>((lo, hi))
             .values()
             .flatten()
             .filter_map(|v| serde_json::from_slice::<ConsultationRecord>(&v).ok())
