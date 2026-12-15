@@ -767,5 +767,5 @@ pub fn new_id(prefix: &str) -> String {
     let ms = now_ms_internal();
     let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let carry = seq >> 16;
-    format!("{prefix}-{:x}-{:04x}", ms + carry, seq & 0xffff)
+    format!("{prefix}-{:x}-{:04x}", ms + carry as i64, seq & 0xffff)
 }

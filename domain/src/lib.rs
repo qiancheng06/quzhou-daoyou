@@ -27,6 +27,9 @@ pub fn now_ms() -> i64 {
 // ================= 实体 =================
 
 /// 小妖（实体）：传说出身即岗位，人设即领域规则。
+// P0-6：字段全是 `&'static` 引用，Clone/Copy 零成本——静态兜底实体
+// 需要按值返回一份。
+#[derive(Clone, Copy)]
 pub struct Monster {
 pub id: &'static str,
 pub name: &'static str,
