@@ -640,6 +640,10 @@ jobs:
           srv_bin="$PWD/dist-linux/server/sanguai-server"
           if [ ! -x "$srv_bin" ]; then echo "找不到分发包里的 server：$srv_bin" >&2; exit 1; fi
           export SANGUAI_CHAIN_SERVER_EXE="$srv_bin"
+          # P0-8：测试进程本身也要同一份客服口令（db_restart.rs 里测试进程
+          # 读的是自己的环境变量，缺省会回退 kefu-demo 口令，和 boot() 注入
+          # 子进程的 sanxiao123 对不上 → 401）。两边必须同口径。
+          export SANXIAOYAO_SUPPORT_PASSWORD="sanxiao123"
           unset LD_LIBRARY_PATH || true
           set +e
           cargo test -p sanguai-infrastructure --test db_restart --features http-server -- --test-threads=1 --nocapture 2>&1 | tee /tmp/linux_db_restart.log

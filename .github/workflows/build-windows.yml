@@ -1108,8 +1108,13 @@ jobs:
           $env:SANGUAI_HEADLESS = "1"
           $env:SANGUAI_PORT = "$port"
           # P1-2/P0-8：app token 与客服口令不再依赖代码内默认值，CI 用环境变量注入固定口径。
+          # 管理员密码也必须在这里就给：本步会首次启动 dist/server 的 server，
+          # admin sled 库（dist/server/data/sanguai_admin_db）被本次口令首开落盘；
+          # 后续步骤（Runtime log upload e2e）复用同一 dist/server，旧的落盘
+          # 哈希会盖过那里的环境变量，导致登录 40101（run 49479027108）。
           $env:SANXIAOYAO_APP_TOKEN = "ci-sanguai-demo-0123456789abcdef"
           $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
+          $env:SANGUAI_ADMIN_PASSWORD = "ci-sanguai-admin-0123456789abcdef"
 
           # 先把「启动即退出」和「起不来」分开报：v0.5.1 的 B 版就是 dll 缺
           # http_server 导出，进程秒退。A 版这里把 ExitCode 打出来，以后同类
@@ -1185,7 +1190,7 @@ jobs:
           Write-Host "==== server 日志命中 request_id=$hdrRid 与「收到事件批次 4 条」 ===="
 
           try { $srv.Kill() } catch {}
-          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD -ErrorAction SilentlyContinue
+          Remove-Item Env:SANXIAOYAO_CONFIG_DIR, Env:SANXIAOYAO_EVENT_DIR, Env:SANXIAOYAO_RECEIVED_EVENT_DIR, Env:SANGUAI_HEADLESS, Env:SANGUAI_PORT, Env:SANXIAOYAO_APP_TOKEN, Env:SANXIAOYAO_SUPPORT_PASSWORD, Env:SANGUAI_ADMIN_PASSWORD -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force $evt, $recv, $cfgid -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "dist/server/logs" -ErrorAction SilentlyContinue
           Write-Host "==== 上报链路端到端通过（4 条真收到、真落盘、request_id 日志可查），环境已清理 ===="
@@ -1577,9 +1582,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           $serverExe = (Resolve-Path "dist/server/sanguai-server.exe").Path
           $env:SANGUAI_CHAIN_SERVER_EXE = $serverExe
+          # P0-8：测试进程也要与 boot() 注入子进程的客服口令同口径（Linux run
+          # 49479027018 就是在这里缺这个变量红的：测试进程回退 kefu-demo 口令 → 401）。
+          $env:SANXIAOYAO_SUPPORT_PASSWORD = "sanxiao123"
           $out = cargo test -p sanguai-infrastructure --test db_restart --features http-server -- --test-threads=1 --nocapture 2>&1
           $out | Write-Host
-          Remove-Item Env:SANGUAI_CHAIN_SERVER_EXE -ErrorAction SilentlyContinue
+          Remove-Item Env:SANGUAI_CHAIN_SERVER_EXE, Env:SANXIAOYAO_SUPPORT_PASSWORD -ErrorAction SilentlyContinue
           if ($LASTEXITCODE -ne 0) { throw "db_restart 失败（退出码 $LASTEXITCODE）" }
           $txt = $out -join "`n"
           if ($txt -notmatch "test result: ok\. (\d+) passed") { throw "没看到测试结果汇总" }
