@@ -376,19 +376,27 @@ mod tests {
     fn probe_prefers_osk_over_touch_keyboard() {
         let root = OsStr::new(r"C:\Windows");
         let cpf = OsStr::new(r"C:\Program Files\Common Files");
-        let hits = vec![
-            PathBuf::from(r"C:\Windows\System32\osk.exe"),
-            PathBuf::from(r"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe"),
-        ];
+        // 期望路径用与 osk_candidates 相同的 join 方式构造：join 在不同平台
+        // 会选用各自分隔符（Windows `\`、Linux `/`），手写反斜杠字符串只会在
+        // 非 Windows 本地跑单测时比对失败（CI 的 Windows 跑不受影响）。
+        let osk = PathBuf::from(root).join("System32").join("osk.exe");
+        let tabtip = PathBuf::from(cpf)
+            .join("microsoft shared")
+            .join("ink")
+            .join("TabTip.exe");
+        let hits = vec![osk.clone(), tabtip.clone()];
         let p = probe_osk(Some(root), Some(cpf), |q| hits.contains(&q.to_path_buf()));
-        assert_eq!(p, Probe::Found(PathBuf::from(r"C:\Windows\System32\osk.exe")));
+        assert_eq!(p, Probe::Found(osk));
     }
 
     #[test]
     fn probe_falls_back_to_touch_keyboard_then_not_found() {
         let root = OsStr::new(r"C:\Windows");
         let cpf = OsStr::new(r"C:\Program Files\Common Files");
-        let tabtip = PathBuf::from(r"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe");
+        let tabtip = PathBuf::from(cpf)
+            .join("microsoft shared")
+            .join("ink")
+            .join("TabTip.exe");
         let p = probe_osk(Some(root), Some(cpf), |q| q == tabtip);
         assert_eq!(p, Probe::Found(tabtip));
         let p = probe_osk(Some(root), Some(cpf), |_| false);
