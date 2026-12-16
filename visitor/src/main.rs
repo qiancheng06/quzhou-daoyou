@@ -35,7 +35,7 @@ use sanguai_infrastructure::http_client::VisitorClient;
 use sanguai_infrastructure::prefs::{self, Prefs};
 use sanguai_infrastructure::telemetry::event::*;
 use sanguai_infrastructure::telemetry;
-use sanguai_infrastructure::{applog, load_seed, ConnConfig, LocalStore};
+use sanguai_infrastructure::{applog, BUILD_VERSION, load_seed, ConnConfig, LocalStore};
 use sanguai_ui as kit;
 use sanguai_ui::input_mode::{self as imode, InputMode, InputPath};
 use std::collections::HashMap;
@@ -89,21 +89,21 @@ fn selftest(offline: bool) -> ! {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 日志自检（CI 用）：写样例 / 故意崩溃，只落文件不弹窗。
     if std::env::var("SANXIAOYAO_LOG_SELFTEST").as_deref() == Ok("1") {
-        applog::init("visitor", env!("CARGO_PKG_VERSION"));
-        applog::log_startup("visitor", env!("CARGO_PKG_VERSION"));
+        applog::init("visitor", BUILD_VERSION);
+        applog::log_startup("visitor", BUILD_VERSION);
         applog::self_test();
     }
     if std::env::var("SANXIAOYAO_LOG_PANIC").as_deref() == Ok("1") {
-        applog::init("visitor", env!("CARGO_PKG_VERSION"));
-        applog::log_startup("visitor", env!("CARGO_PKG_VERSION"));
+        applog::init("visitor", BUILD_VERSION);
+        applog::log_startup("visitor", BUILD_VERSION);
         applog::panic_self_test();
     }
     // 正常启动：先开日志、装 panic hook，再开窗口。
-    applog::init("visitor", env!("CARGO_PKG_VERSION"));
+    applog::init("visitor", BUILD_VERSION);
     applog::install_panic_hook("游客端");
-    applog::log_startup("visitor", env!("CARGO_PKG_VERSION"));
+    applog::log_startup("visitor", BUILD_VERSION);
     // 埋点（旁路）：本地事件日志永远可用；是否上报由设置文件决定（默认关）。
-    let tel = telemetry::init("visitor", env!("CARGO_PKG_VERSION"));
+    let tel = telemetry::init("visitor", BUILD_VERSION);
     let (tel_prefs, _tel_path) = prefs::load("visitor");
     let tel_conn: ConnConfig = LocalStore::open("sanguai_visitor_db")
         .get("conn")
