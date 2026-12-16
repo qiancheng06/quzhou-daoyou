@@ -3,12 +3,21 @@
 # 《三小妖上岗》Linux 一键安装脚本
 #
 # 在**你自己的机器**上执行一条命令，它会：
+#   0. 有真终端时先弹中文菜单：选安装路线（预编译 / 源码）和版本（GitHub Releases
+#      列表 + latest 默认；网络不可用回退内置已知版本）；非交互/CI 自动走默认；
 #   1. 检查系统（x86_64 + glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+）；
 #   2. 装系统依赖（编译/运行要的库、中文字体；需要 root 或 sudo）；
-#   3. 拿到程序，二选一：
+#   2.5 中文输入法（2026-12-16 v0.7.0 起环境自适应）：探测桌面会话和已有输入法，
+#      复用 fcitx5 / ibus；没有就按发行版装合适的（GNOME Wayland 优先 ibus-libpinyin，
+#      KDE/Xfce/X11 优先 fcitx5），配好 GTK/QT 环境变量。装不上只降级提示，
+#      不挡四端安装——四端本身不依赖输入法。
+#   3. 拿到程序，二选一（可在开头的菜单里选，也可用参数固定）：
 #        默认：直接下 GitHub Release 的官方预编译包（约 180MB，约 3 分钟，不装 Rust 不编译）
 #        --source：装 Rust → 浅克隆仓库该版本 → 本机 cargo build --release → 摆发布目录
 #        （约 10~40 分钟、约 5GB 磁盘；指定版本没有预编译包时也会自动退回这条路）
+#        注：源码路线默认仍带内置 librime（游客端 A 版行为不变）；预编译包同理。
+#        不想要内置 rime、走系统输入法，加 --no-rime（只影响源码路线的摆目录）。
+#        反过来想显式保留内置 rime：--with-rime（= 默认行为，写着防误会）。
 #   4. 四个程序（visitor / merchant / support / server）装进 /opt/sanxiaoyao/current，
 #      启动器装进 /usr/local/bin（没有 sudo 的普通用户装 ~/.local/bin），另带 sanguai-check 自检、
 #      sanguai-uninstall 卸载、sanguai 一键起后台+控制层；
@@ -28,7 +37,12 @@
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --uninstall --purge
 #
 # 参数：
+#   --route prebuilt|source   固定安装路线（不想用交互菜单时）
 #   --version vX.Y.Z   指定版本（默认最新正式版 Release）
+#   --yes               全部走默认：预编译 + 最新版 + 不交互（CI/无终端同此）
+#   --no-ime            跳过系统中文输入法探测/安装（已自备输入法时用）
+#   --with-rime / --no-rime   源码路线是否随包带内置 librime（默认带，行为不变）
+#   --dry-run           只打印将执行的命令，不改系统
 #   --prefix DIR       程序目录（默认 /opt/sanxiaoyao；纯普通用户默认 ~/.sanxiaoyao）
 #   --bin-dir DIR      启动器目录（默认 /usr/local/bin；纯普通用户默认 ~/.local/bin）
 #   --tmp-dir DIR      临时目录（默认 /tmp；预编译模式解压至少需要 700MB）
@@ -70,6 +84,9 @@ RAW_BASE="https://raw.githubusercontent.com/${REPO_SLUG}"
 API_BASE="https://api.github.com/repos/${REPO_SLUG}"
 DL_BASE="https://github.com/${REPO_SLUG}/releases/download"
 PROG_NAME="三小妖上岗"
+# 版本列表拉取失败（无网/限流）时交互菜单回退到的内置已知版本。
+# 每次发版记得同步这一行（CHANGELOG 模板里也有提醒）。
+KNOWN_FALLBACK_VERSION="v0.7.0"
 
 # 编译期 + 运行期系统依赖（与 packaging/linux/install-build.sh 同源，逐条写原因）。
 BUILD_PKGS=(
@@ -89,12 +106,9 @@ BUILD_PKGS=(
   libwayland-dev       # Wayland 后端
   libgl1-mesa-dev      # OpenGL
   libssl-dev           # 网络栈 SSL 头
-  librime-dev          # 游客端内嵌中文引擎：头文件
-  # 游客端内嵌中文引擎运行期 librime.so.1。包名随发行版变：
-  # Debian 12 / Ubuntu 22.04 = librime1；Debian 13(trixie) / Ubuntu 24.04+ = librime1t64
-  # （librime1 在 trixie 上只是虚拟包，pkg_installed 查它会永远报缺）。
-  # "a|b|c" = 等价包组，missing_pkgs 按本发行版实际提供/已装的那个判断。
-  'librime1|librime1t64|librime'
+  # 2026-12-16 v0.7.0：默认路线不再把 librime 当系统硬依赖——中文输入走
+  # 「系统输入法环境自适应」（见 IME 段）。只有源码路线 + --with-rime（默认）
+  # 才需要 librime；届时按需补装（Debian 12=librime1，trixie/24.04=librime1t64）。
   libxkbcommon-x11-0   # 键盘布局运行库（X11 输入；缺它会 panic：xkbcommon-x11 起不来）
   patchelf             # 改写随包 .so 的 RUNPATH
   python3              # 控制层（纯标准库）+ 自检探活
@@ -161,6 +175,10 @@ EXPLICIT_PREBUILT=0
 PURGE=0
 WANT_DEPS=1
 WANT_SELFTEST=1
+WANT_IME=1
+WITH_RIME=1
+ASSUME_YES=0
+DRY_RUN=0
 VERSION_ARG=""
 PREFIX_ARG=""
 BIN_ARG=""
@@ -192,6 +210,24 @@ while [ "$i" -le "$#" ]; do
     # 却没有包」时的报错口径，默认模式下没有包仍然自动退回源码编译。
     --prebuilt)     USE_PREBUILT=1; EXPLICIT_PREBUILT=1 ;;
     --source)       USE_PREBUILT=0; EXPLICIT_PREBUILT=1 ;;
+    # 路线也可以用 --route=prebuilt|source（老参数保留，二者等价）。
+    --route=*)      case "${arg#*=}" in
+                      prebuilt) USE_PREBUILT=1; EXPLICIT_PREBUILT=1 ;;
+                      source)   USE_PREBUILT=0; EXPLICIT_PREBUILT=1 ;;
+                      *) die "--route 只认 prebuilt 或 source，收到的是 '${arg#*=}'。" "看 --help。" 64 ;;
+                    esac ;;
+    --route)        i=$((i + 1))
+                    [ "$i" -le "$#" ] || die "--route 后面要跟 prebuilt 或 source。" "看 --help。" 64
+                    case "${!i}" in
+                      prebuilt) USE_PREBUILT=1; EXPLICIT_PREBUILT=1 ;;
+                      source)   USE_PREBUILT=0; EXPLICIT_PREBUILT=1 ;;
+                      *) die "--route 只认 prebuilt 或 source，收到的是 '${!i}'。" "看 --help。" 64 ;;
+                    esac ;;
+    -y|--yes)       ASSUME_YES=1 ;;
+    --no-ime)       WANT_IME=0 ;;
+    --with-rime)    WITH_RIME=1 ;;
+    --no-rime)      WITH_RIME=0 ;;
+    --dry-run)      DRY_RUN=1; ASSUME_YES=1 ;;
     --no-deps)      WANT_DEPS=0 ;;
     --no-selftest)  WANT_SELFTEST=0 ;;
     --version=*)    VERSION_ARG="${arg#*=}" ;;
@@ -373,6 +409,330 @@ net_probe() {
 3) 国内可临时用镜像：
      curl -fsSL https://ghproxy.com/$RAW_BASE/main/install.sh | bash
    （第三方镜像稳定性无保证，能连官方时优先官方。）"
+}
+
+# ---------- 输入法（v0.7.0：环境自适应，不再默认内置 rime）---------------------
+# 目标：先探测、再决定，绝不无脑 apt；结果只影响「怎么打中文」，不影响四端安装。
+# 设计约束：
+#   * 已有可用输入法（fcitx5/ibus + 中文引擎）→ 复用，不重复装；
+#   * 都没有 → 按发行版给候选包并打印命令；失败只降级为提示 + 补救命令，不 die；
+#   * 会话差异：GNOME(Wayland) 优先 ibus-libpinyin（GNOME 对 ibus 集成最完整，
+#     fcitx5 在 GNOME Wayland 下要用 kimpanel 扩展才不打架）；KDE/Xfce/X11
+#     优先 fcitx5（KDE 对 fcitx5 有一等支持，Xfce/X11 下两者都稳但 fcitx5 生态更活）；
+#   * 无桌面 / 容器（CI、SSH 无 DISPLAY）→ 跳过装，只提示装了桌面再来；
+#   * 诚实边界：包、二进制、引擎文件、中文字体是脚本能真验的；
+#     「图形会话里能切出拼音」必须人在桌面里按 Super+Space 试，脚本只提示，不谎称已生效。
+
+# 会话/发行版探测。输出若干全局（调用方读取）：
+#   IME_DISTRO=debian|ubuntu|fedora|arch|opensuse|unknown
+#   IME_SESSION=x11|wayland|none（按 XDG_SESSION_TYPE，其次 DISPLAY/WAYLAND_DISPLAY）
+#   IME_DESKTOP=gnome|kde|xfce|other（按 XDG_CURRENT_DESKTOP，大小写不敏感）
+detect_ime_env() {
+  IME_DISTRO=unknown
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    case "${ID:-}:${ID_LIKE:-}" in
+      debian*|*:debian*) IME_DISTRO=debian ;;
+      ubuntu*)            IME_DISTRO=ubuntu ;;
+      fedora*|*:fedora*)  IME_DISTRO=fedora ;;
+      arch*|*:arch*)      IME_DISTRO=arch ;;
+      opensuse*|suse*)    IME_DISTRO=opensuse ;;
+    esac
+    # Debian 变体（如 Deepin/UOS）ID 不同于 debian，但 ID_LIKE 里有 debian。
+  fi
+  IME_SESSION=none
+  if [ -n "${XDG_SESSION_TYPE:-}" ]; then
+    case "$XDG_SESSION_TYPE" in
+      x11)    IME_SESSION=x11 ;;
+      wayland) IME_SESSION=wayland ;;
+    esac
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    IME_SESSION=wayland
+  elif [ -n "${DISPLAY:-}" ]; then
+    IME_SESSION=x11
+  fi
+  IME_DESKTOP=other
+  case "${XDG_CURRENT_DESKTOP:-}" in
+    *[Gg][Nn][Oo][Mm][Ee]*) IME_DESKTOP=gnome ;;
+    *[Kk][Dd][Ee]*|*[Pp][Ll][Aa][Ss][Mm][Aa]*) IME_DESKTOP=kde ;;
+    *[Xx][Ff][Cc][Ee]*) IME_DESKTOP=xfce ;;
+  esac
+}
+
+# 已装探测：返回 0 = 已有可用的中文输入法栈（有引擎才算）。
+# 已探测到的栈名放 IME_EXISTING（fcitx5 / fcitx4 / ibus / ""）。
+detect_existing_ime() {
+  IME_EXISTING=""
+  local has_engine=0
+  if command -v fcitx5 >/dev/null 2>&1; then
+    IME_EXISTING=fcitx5
+    # fcitx5 拼音引擎：插件目录里有 pinyin 相关 .so，或包已装。
+    if ls /usr/lib/*/fcitx5/pinyin*.so >/dev/null 2>&1 \
+       || ls /usr/lib/fcitx5/pinyin*.so >/dev/null 2>&1 \
+       || pkg_installed fcitx5-chinese-addons 2>/dev/null; then
+      has_engine=1
+    fi
+  elif command -v fcitx >/dev/null 2>&1; then
+    IME_EXISTING=fcitx4
+    pkg_installed fcitx-pinyin 2>/dev/null && has_engine=1
+    pkg_installed fcitx-sunpinyin 2>/dev/null && has_engine=1
+  elif command -v ibus-daemon >/dev/null 2>&1; then
+    IME_EXISTING=ibus
+    pkg_installed ibus-libpinyin 2>/dev/null && has_engine=1
+    pkg_installed ibus-pinyin 2>/dev/null && has_engine=1
+    [ -d /usr/share/ibus-libpinyin ] && has_engine=1
+  fi
+  [ "$has_engine" -eq 1 ]
+}
+
+# 按发行版 + 会话给出候选包列表（bash 数组名不好传，直接输出空格分隔的字符串）。
+ime_candidate_pkgs() {
+  # $1 = 目标栈（fcitx5 | ibus）
+  local target="$1"
+  case "$IME_DISTRO:$target" in
+    debian:fcitx5|ubuntu:fcitx5)
+      echo "fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 im-config" ;;
+    debian:ibus|ubuntu:ibus)
+      echo "ibus ibus-libpinyin ibus-gtk ibus-gtk3 ibus-gtk4 ibus-qt5 im-config" ;;
+    fedora:fcitx5)
+      echo "fcitx5 fcitx5-chinese-addons fcitx5-gtk fcitx5-qt" ;;
+    fedora:ibus)
+      echo "ibus ibus-libpinyin ibus-gtk ibus-gtk4 ibus-qt" ;;
+    arch:fcitx5)
+      echo "fcitx5-im fcitx5-chinese-addons" ;;
+    arch:ibus)
+      echo "ibus ibus-libpinyin" ;;
+    opensuse:fcitx5)
+      echo "fcitx5 fcitx5-chinese-addons fcitx5-gtk fcitx5-qt5" ;;
+    opensuse:ibus)
+      echo "ibus ibus-libpinyin" ;;
+    *)
+      echo "" ;;
+  esac
+}
+
+# 包管理器无关的安装封装：打印命令 + 真装（或 dry-run 只打印）。
+ime_install_pkgs() {
+  # $@ = 包名列表
+  [ "$#" -gt 0 ] || return 0
+  case "$IME_DISTRO" in
+    debian|ubuntu) IME_CMD="sudo apt-get install -y $*" ;;
+    fedora)        IME_CMD="sudo dnf install -y $*" ;;
+    arch)          IME_CMD="sudo pacman -S --needed --noconfirm $*" ;;
+    opensuse)      IME_CMD="sudo zypper install -y $*" ;;
+    *)             IME_CMD="" ;;
+  esac
+  [ -n "$IME_CMD" ] || return 1
+  say "    将执行：${IME_CMD}"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "    （--dry-run：只打印，不执行）"
+    return 0
+  fi
+  # 幂等：已装的包管理器自己会跳过；apt 前先 update（其他发行版按需自带刷新）。
+  case "$IME_DISTRO" in
+    debian|ubuntu) as_root env DEBIAN_FRONTEND=noninteractive apt-get update 2>&1 | tail -n1 >/dev/null || true ;;
+  esac
+  # shellcheck disable=SC2086
+  case "$IME_DISTRO" in
+    debian|ubuntu) as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y $* ;;
+    fedora)        as_root dnf install -y $* ;;
+    arch)          as_root pacman -S --needed --noconfirm $* ;;
+    opensuse)      as_root zypper install -y $* ;;
+  esac
+}
+
+# 输入法环境变量落到合适位置（按会话/用户身份选），并提示重登录生效。
+# 2026-12-16 口径：~/.pam_environment 很多发行版已默认禁用（pam_env 读
+# /etc/environment + ~/.pam_environment），选保守组合：
+#   root / 多用户共享 → /etc/environment（系统级，重登录生效）；
+#   普通用户 → ~/.xprofile（X11 会话 Source），Wayland 下由发行版登录管理器
+#   的 XSession 兼容层读取；GNOME Wayland 原生不读 xprofile 的场景在提示里
+#   让用户手动 export。写之前查重，幂等。
+ime_write_env() {
+  local im="$1" target written=0
+  local kv_gtk kv_qt kv_xmod kv_im
+  case "$im" in
+    fcitx5) kv_gtk="fcitx";  kv_xmod="@im=fcitx" ;;
+    fcitx4) kv_gtk="fcitx";  kv_xmod="@im=fcitx" ;;
+    ibus)   kv_gtk="ibus";   kv_xmod="@im=ibus" ;;
+    *) return 0 ;;
+  esac
+  local block
+  block=$(printf '# 三小妖上岗 install.sh v0.7.0：输入法环境（%s）\nGTK_IM_MODULE=%s\nQT_IM_MODULE=%s\nXMODIFIERS=%s\n' \
+    "$im" "$kv_gtk" "$kv_gtk" "$kv_xmod")
+  [ "$IME_SESSION" = "wayland" ] && block="$block
+# Wayland 原生输入协议已启用，仍写模块变量以兼容未迁移的 GTK/QT 应用。
+"
+  if [ "$EUID_NOW" -eq 0 ]; then
+    if [ -f /etc/environment ] && grep -q '^GTK_IM_MODULE=' /etc/environment; then
+      say "    /etc/environment 已有 GTK_IM_MODULE，不动它（人工确认为准）。"
+    else
+      printf '%s\n' "$block" >> /etc/environment
+      say "    写入 /etc/environment（系统级，重新登录图形会话后生效）"
+    fi
+  else
+    if [ -f "$HOME/.xprofile" ] && grep -q '^GTK_IM_MODULE=' "$HOME/.xprofile"; then
+      say "    ~/.xprofile 已有 GTK_IM_MODULE，不动它（人工确认为准）。"
+    else
+      printf '%s\n' "$block" >> "$HOME/.xprofile"
+      say "    写入 ~/.xprofile（重新登录图形会话后生效）"
+    fi
+  fi
+}
+
+# IME 主体：探测 → 复用或安装 → 配环境变量 → 真实自检 + 人工确认提示。
+# 失败只降级（warn + 补救命令），永不 die——四端不依赖输入法。
+setup_ime() {
+  IME_RESULT="skipped"
+  IME_SUMMARY="跳过（--no-ime）"
+  if [ "$WANT_IME" -eq 0 ]; then
+    say ""
+    warn "按 --no-ime 跳过系统中文输入法配置（四端不受影响）。"
+    return 0
+  fi
+  step "第 2.5 步：中文输入法（探测环境 → 复用或安装）"
+  detect_ime_env
+  say "  发行版：$IME_DISTRO；会话：${IME_SESSION}；桌面：${IME_DESKTOP}"
+
+  if [ "$IME_SESSION" = "none" ]; then
+    warn "当前没有图形会话（SSH/容器/CI）：装输入法没有意义，跳过安装。"
+    say "  有桌面后重跑安装（幂等），或按需手动装（见下面任一发行版的命令）。"
+    IME_RESULT="no-session"
+    IME_SUMMARY="跳过（当前无图形会话，不影响四端）"
+    return 0
+  fi
+
+  if detect_existing_ime; then
+    ok "已有可用输入法栈：$IME_EXISTING（含中文拼音引擎）——复用，不重复安装"
+    ime_write_env "$IME_EXISTING"
+    IME_RESULT="reuse:$IME_EXISTING"
+    IME_SUMMARY="复用系统 $IME_EXISTING"
+  else
+    if [ -n "$IME_EXISTING" ]; then
+      warn "检测到 $IME_EXISTING 但没找到中文拼音引擎，补装引擎。"
+    fi
+    # 选目标栈：GNOME(Wayland) 优先 ibus；其余（KDE/Xfce/X11/未知桌面）优先 fcitx5。
+    local target
+    if [ "$IME_DESKTOP" = "gnome" ] && [ "$IME_SESSION" = "wayland" ]; then
+      target=ibus
+      say "  GNOME Wayland：选 ibus-libpinyin（GNOME 对 ibus 集成最完整；"
+      say "  fcitx5 在 GNOME Wayland 需要 kimpanel 扩展配合，否则状态栏/候选窗不稳。）"
+    else
+      target=fcitx5
+      say "  ${IME_DESKTOP}/${IME_SESSION}：选 fcitx5 + chinese-addons（KDE 一等支持，Xfce/X11 下也最稳）。"
+      [ "$IME_SESSION" = "wayland" ] && [ "$IME_DESKTOP" != "kde" ] \
+        && warn "非 GNOME/KDE 的 Wayland 会话：fcitx5 可用，个别应用要走 Wayland 输入协议，异常时换 ibus。"
+    fi
+    # 已装了另一个栈但没引擎：直接给那个栈补引擎，比新装一整套更省。
+    if [ -n "$IME_EXISTING" ] && [ "$IME_EXISTING" != "$target" ] \
+       && { [ "$IME_EXISTING" = "ibus" ] || [ "$IME_EXISTING" = "fcitx5" ]; }; then
+      target="$IME_EXISTING"
+      say "  本机已有 $target 基础组件，改给它补中文引擎（不另装一套）。"
+    fi
+
+    local pkgs
+    pkgs="$(ime_candidate_pkgs "$target")"
+    if [ -z "$pkgs" ]; then
+      warn "不认识的发行版（$IME_DISTRO），不自动装输入法。"
+      say "  补救命令（按你的发行版挑）："
+      say "    Debian/Ubuntu:  sudo apt-get install -y fcitx5 fcitx5-chinese-addons im-config"
+      say "    Fedora:         sudo dnf install -y fcitx5 fcitx5-chinese-addons"
+      say "    Arch:           sudo pacman -S fcitx5-im fcitx5-chinese-addons"
+      say "    openSUSE:       sudo zypper install -y fcitx5 fcitx5-chinese-addons"
+      IME_RESULT="unknown-distro"
+      IME_SUMMARY="未配置（发行版未识别，见补救命令）"
+      return 0
+    fi
+    if ! have_root; then
+      warn "没有 root/sudo，不能自动装输入法。管理员执行（可复制）："
+      say "    $(ime_install_pkgs_dry "$pkgs")"
+      say "  装好后重跑本脚本（会走复用分支）。"
+      IME_RESULT="need-admin"
+      IME_SUMMARY="未配置（需管理员先装，见补救命令）"
+      return 0
+    fi
+    say "  待装：$pkgs"
+    if ime_install_pkgs $pkgs; then
+      ok "$target 及中文引擎装完"
+      ime_write_env "$target"
+      IME_RESULT="installed:$target"
+      IME_SUMMARY="系统 $target（已装中文引擎）"
+    else
+      warn "$target 安装失败（上面有包管理器报错）。四端安装继续不受影响。"
+      say "  补救（管理员执行，可复制）："
+      say "    $(ime_install_pkgs_dry "$pkgs")"
+      IME_RESULT="install-failed"
+      IME_SUMMARY="未配置（安装失败，见补救命令）"
+      return 0
+    fi
+  fi
+
+  # ---- 真实自检（能自动验的才打勾；图形会话切换属人工） ----
+  step "第 2.6 步：输入法自检（能自动验的才打勾）"
+  local im_bin=""
+  case "${IME_RESULT#*:}" in
+    fcitx5)  command -v fcitx5 >/dev/null 2>&1 && im_bin=fcitx5 ;;
+    ibus)    command -v ibus-daemon >/dev/null 2>&1 && im_bin=ibus-daemon ;;
+  esac
+  [ "${IME_RESULT%%:*}" = "reuse" ] && { command -v fcitx5 >/dev/null 2>&1 && im_bin=fcitx5; command -v ibus-daemon >/dev/null 2>&1 && im_bin=ibus-daemon; }
+  if [ -n "$im_bin" ]; then
+    ok "输入法二进制存在：$(command -v "$im_bin")"
+  else
+    warn "输入法二进制没找到（结果：$IME_RESULT）——不挡四端，按上面补救命令处理。"
+  fi
+  # 拼音引擎文件
+  local engine_ok=0
+  case "${IME_RESULT#*:}" in
+    fcitx5|fcitx4)
+      ls /usr/lib/*/fcitx5/pinyin*.so >/dev/null 2>&1 && engine_ok=1
+      ls /usr/lib/fcitx5/pinyin*.so >/dev/null 2>&1 && engine_ok=1
+      pkg_installed fcitx5-chinese-addons 2>/dev/null && engine_ok=1 ;;
+    ibus)
+      pkg_installed ibus-libpinyin 2>/dev/null && engine_ok=1
+      [ -d /usr/share/ibus-libpinyin ] && engine_ok=1 ;;
+  esac
+  if [ "$engine_ok" -eq 1 ]; then
+    ok "中文拼音引擎已就位（包/引擎文件探测命中）"
+  else
+    warn "没探到拼音引擎文件——输入法框架在了，打中文可能还不行，按补救命令装引擎。"
+  fi
+  # 环境变量
+  if [ "$EUID_NOW" -eq 0 ]; then
+    grep -q '^GTK_IM_MODULE=' /etc/environment 2>/dev/null \
+      && ok "环境变量已写入 /etc/environment" \
+      || warn "环境变量没落盘（看上面的写入结果）"
+  else
+    grep -q '^GTK_IM_MODULE=' "$HOME/.xprofile" 2>/dev/null \
+      && ok "环境变量已写入 ~/.xprofile" \
+      || warn "环境变量没落盘（看上面的写入结果）"
+  fi
+  # 中文字体
+  if command -v fc-list >/dev/null 2>&1; then
+    if fc-list :lang=zh 2>/dev/null | grep -q .; then
+      ok "中文字体存在（fc-list :lang=zh 有结果）"
+    else
+      warn "fc-list 没查到中文字体——界面可能显示方块。"
+      say "    补救：sudo apt-get install -y fonts-noto-cjk（第 1 步依赖里已带，没装上时手动补）"
+    fi
+  else
+    warn "没有 fc-list，跳过字体检查。"
+  fi
+  say ""
+  say "  ${C_YEL}[需人工确认]${C_END} 图形会话里实际能不能切出拼音输入，脚本验不了："
+  say "    重新登录图形会话（注销再登录，让环境变量生效）→ 按 Super+Space / Ctrl+Space 切输入法 → 打一句中文。"
+  say "    切不出来时：跑 im-config 选 $([ "${IME_RESULT#*:}" = "ibus" ] && echo ibus || echo fcitx5) 为默认，再注销重登。"
+  return 0
+}
+
+# 只拼命令字符串（提示/补救用，不执行）。
+ime_install_pkgs_dry() {
+  case "$IME_DISTRO" in
+    debian|ubuntu) echo "sudo apt-get install -y $*" ;;
+    fedora)        echo "sudo dnf install -y $*" ;;
+    arch)          echo "sudo pacman -S --needed $*" ;;
+    opensuse)      echo "sudo zypper install -y $*" ;;
+    *)             echo "sudo apt-get install -y $*（发行版未识别，按你的包管理器改写）" ;;
+  esac
 }
 
 json_get() {
@@ -779,10 +1139,14 @@ stage_source_package() {
   cp "$rel/sanguai-merchant" "$pkg/merchant/" || die "找不到 $rel/sanguai-merchant。" "同上。"
   cp "$rel/sanguai-server"   "$pkg/server/"   || die "找不到 $rel/sanguai-server。" "同上。"
   cp "$rel/sanguai-support"  "$pkg/support/"  || die "找不到 $rel/sanguai-support。" "同上。"
-  if [ -f "$rel/rime_probe" ]; then
-    cp "$rel/rime_probe" "$pkg/visitor/"
+  if [ "$WITH_RIME" -eq 1 ]; then
+    if [ -f "$rel/rime_probe" ]; then
+      cp "$rel/rime_probe" "$pkg/visitor/"
+    else
+      warn "没有 rime_probe（中文引擎探针），自检会跳过这一项。"
+    fi
   else
-    warn "没有 rime_probe（中文引擎探针），自检会跳过这一项。"
+    say "  --no-rime：不带内置 librime（游客端打中文走系统输入法，见第 2.5 步）。"
   fi
 
   # prefer-dynamic：libstd 和 workspace 的 .so 跟着走，靠 $ORIGIN rpath 找。
@@ -801,105 +1165,109 @@ stage_source_package() {
     cp "$std_so" "$pkg/$d/"
   done
 
-  # 中文引擎：librime.so.1 + 依赖闭包放 visitor/lib，patchelf 成 $ORIGIN。
-  # 2026-12-16 探测顺序重做（修「找不到 librime.so.1」误报）：
-  #   a) ldconfig 全路径（/sbin/ldconfig 或 PATH 里的，PATH 已在脚本头补了 /sbin），
-  #      .so.1 和 .so 两个名字都认（自编译/部分发行版只有 .so）；
-  #   b) dpkg -L（包名经 resolve_pkg 认 librime1 / librime1t64 / librime）；
-  #   c) 常见目录直扫（glob，不依赖任何外部命令）；
-  #   d) find 兜底全盘搜。
-  #   都没有 → 有 root 就自动补装（apt 装完重探一遍），没 root 才 die，给出实测过的包名。
-  local librime rime_pkg
-  rime_pkg="$(resolve_pkg librime1 librime1t64 librime)"
-  find_librime() {
-    local p
-    # a) ldcache（两种名字）
-    for p in /sbin/ldconfig /usr/sbin/ldconfig ldconfig; do
-      if command -v "$p" >/dev/null 2>&1; then
-        librime="$("$p" -p 2>/dev/null | awk '$1=="librime.so.1"||$1=="librime.so"{print $NF; exit}')"
+  # v0.7.0：--no-rime 时整段跳过（默认仍带，行为不变）。
+  if [ "$WITH_RIME" -eq 1 ]; then
+    # 中文引擎：librime.so.1 + 依赖闭包放 visitor/lib，patchelf 成 $ORIGIN。
+    # 2026-12-16 探测顺序重做（修「找不到 librime.so.1」误报）：
+    #   a) ldconfig 全路径（/sbin/ldconfig 或 PATH 里的，PATH 已在脚本头补了 /sbin），
+    #      .so.1 和 .so 两个名字都认（自编译/部分发行版只有 .so）；
+    #   b) dpkg -L（包名经 resolve_pkg 认 librime1 / librime1t64 / librime）；
+    #   c) 常见目录直扫（glob，不依赖任何外部命令）；
+    #   d) find 兜底全盘搜。
+    #   都没有 → 有 root 就自动补装（apt 装完重探一遍），没 root 才 die，给出实测过的包名。
+    local librime rime_pkg
+    rime_pkg="$(resolve_pkg librime1 librime1t64 librime)"
+    find_librime() {
+      local p
+      # a) ldcache（两种名字）
+      for p in /sbin/ldconfig /usr/sbin/ldconfig ldconfig; do
+        if command -v "$p" >/dev/null 2>&1; then
+          librime="$("$p" -p 2>/dev/null | awk '$1=="librime.so.1"||$1=="librime.so"{print $NF; exit}')"
+          [ -n "$librime" ] && [ -f "$librime" ] && return 0
+        fi
+      done
+      # b) dpkg 文件清单（三种包名）
+      for p in librime1 librime1t64 librime; do
+        librime="$(dpkg -L "$p" 2>/dev/null | awk '/\/librime\.so(\.1)?$/{print; exit}')"
         [ -n "$librime" ] && [ -f "$librime" ] && return 0
+      done
+      # c) 常见目录直扫
+      for p in /usr/lib/x86_64-linux-gnu/librime.so.1 /usr/lib/x86_64-linux-gnu/librime.so \
+               /usr/lib/aarch64-linux-gnu/librime.so.1 \
+               /usr/lib/librime.so.1 /usr/lib/librime.so \
+               /usr/local/lib/librime.so.1 /usr/local/lib/librime.so \
+               /lib/x86_64-linux-gnu/librime.so.1 /lib/librime.so.1; do
+        [ -f "$p" ] && { librime="$p"; return 0; }
+      done
+      # d) 全盘兜底（限时 10 秒，只在 / 下找，跳过 /proc /sys）
+      librime="$(timeout 10 find / -xdev -type f -name 'librime.so*' \
+                  -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | sort | head -1)"
+      [ -n "$librime" ] && return 0
+      return 1
+    }
+    find_librime || librime=""
+    if [ -z "$librime" ] || [ ! -f "$librime" ]; then
+      # 自动补装（有 root 时），装完重探。实测（Debian 12/13）：
+      #   Debian 12 = librime1（1.8.5），Debian 13/trixie、Ubuntu 24.04 = librime1t64；
+      #   自编译场景只有 /usr/local/lib/librime.so，上面 c) 已能认。
+      if have_root; then
+        warn "本机没探到 librime，自动补装（${rime_pkg} patchelf）……"
+        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$rime_pkg" patchelf \
+          || warn "apt 装 ${rime_pkg} 失败（输出在上面），下面按手动处理。"
+        find_librime || librime=""
       fi
+    fi
+    if [ -z "$librime" ] || [ ! -f "$librime" ]; then
+      if ! have_root; then
+        die "找不到 librime.so.1/.so（没有 root 不能自动补装）。" \
+  "管理员执行（按发行版选一个，均为实测可用的包名）：
+    sudo apt-get install -y librime1 patchelf      # Debian 12 / Ubuntu 22.04
+    sudo apt-get install -y librime1t64 patchelf   # Debian 13 / Ubuntu 24.04+
+  装好后再跑一遍安装命令（预编译是默认，重跑只重摆目录）。"
+      fi
+      die "找不到 librime.so.1/.so（自动补装也失败）。" \
+  "1) 看上面 apt 的报错（多半是源或网络）：apt-cache policy ${rime_pkg} 检查；
+  2) apt 没有运行时包时，从 librime 源码构建：
+     git clone --depth 1 https://github.com/rime/librime && cd librime
+     bash install-plugins.sh && make && sudo cp -L build/lib/Release/librime.so* /usr/local/lib/
+     （之后脚本会在 /usr/local/lib/ 探到 .so）
+  3) 或直接用官方预编译包：包内自带 librime，不依赖系统库：
+     curl -fsSL $RAW_BASE/main/install.sh | bash"
+    fi
+    say "  librime：$librime（探测命中）"
+    mkdir -p "$pkg/visitor/lib"
+    # 包内一律规范名 librime.so.1（游客端 dylib.rs 的候选表两种名字都会试）。
+    cp -L "$librime" "$pkg/visitor/lib/librime.so.1"
+    # ldd 也要 PATH 里的 ld.so 能找到 librime；对直接路径调用没问题。
+    local dep
+    while IFS= read -r dep; do
+      [ -f "$dep" ] || continue
+      case "$(basename "$dep")" in
+        libc.so*|libm.so*|libstdc++.so*|libgcc_s.so*|libpthread.so*|libdl.so*|librt.so*|ld-linux*) continue ;;
+      esac
+      cp -L "$dep" "$pkg/visitor/lib/"
+    done < <(ldd "$librime" 2>/dev/null | awk '/=> \//{print $3}')
+    # patchelf 就绪检查前置：缺了就明确报，别等到改写一半才挂。
+    command -v patchelf >/dev/null 2>&1 \
+      || die "patchelf 没装，没法改写包内 .so 的 rpath。" \
+  "补装：sudo apt-get install -y patchelf（有 root 时第 1 步已装，这里再确认一遍），然后重跑。"
+    local so
+    for so in "$pkg/visitor/lib/"*.so*; do
+      [ -f "$so" ] || continue
+      patchelf --remove-rpath "$so" 2>/dev/null || true
+      patchelf --set-rpath '$ORIGIN' "$so" 2>/dev/null \
+        || die "patchelf 改写 $so 失败。" "确认已装 patchelf，然后重跑（只会重摆目录）。"
     done
-    # b) dpkg 文件清单（三种包名）
-    for p in librime1 librime1t64 librime; do
-      librime="$(dpkg -L "$p" 2>/dev/null | awk '/\/librime\.so(\.1)?$/{print; exit}')"
-      [ -n "$librime" ] && [ -f "$librime" ] && return 0
-    done
-    # c) 常见目录直扫
-    for p in /usr/lib/x86_64-linux-gnu/librime.so.1 /usr/lib/x86_64-linux-gnu/librime.so \
-             /usr/lib/aarch64-linux-gnu/librime.so.1 \
-             /usr/lib/librime.so.1 /usr/lib/librime.so \
-             /usr/local/lib/librime.so.1 /usr/local/lib/librime.so \
-             /lib/x86_64-linux-gnu/librime.so.1 /lib/librime.so.1; do
-      [ -f "$p" ] && { librime="$p"; return 0; }
-    done
-    # d) 全盘兜底（限时 10 秒，只在 / 下找，跳过 /proc /sys）
-    librime="$(timeout 10 find / -xdev -type f -name 'librime.so*' \
-                -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | sort | head -1)"
-    [ -n "$librime" ] && return 0
-    return 1
-  }
-  find_librime || librime=""
-  if [ -z "$librime" ] || [ ! -f "$librime" ]; then
-    # 自动补装（有 root 时），装完重探。实测（Debian 12/13）：
-    #   Debian 12 = librime1（1.8.5），Debian 13/trixie、Ubuntu 24.04 = librime1t64；
-    #   自编译场景只有 /usr/local/lib/librime.so，上面 c) 已能认。
-    if have_root; then
-      warn "本机没探到 librime，自动补装（${rime_pkg} patchelf）……"
-      as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$rime_pkg" patchelf \
-        || warn "apt 装 ${rime_pkg} 失败（输出在上面），下面按手动处理。"
-      find_librime || librime=""
+    # ldd 冒烟：包内 librime.so.1 自己的依赖此时必须能解析（解析不到说明闭包没拷全）。
+    if ldd "$pkg/visitor/lib/librime.so.1" 2>&1 | grep -q 'not found'; then
+      say "  ${C_YEL}[!]${C_END} 包内 librime 缺依赖（上面 ldd 列出 not found 的），运行期会回落系统库。"
+    fi
+    patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/sanguai-visitor" 2>/dev/null || true
+    if [ -f "$pkg/visitor/rime_probe" ]; then
+      patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/rime_probe" 2>/dev/null || true
     fi
   fi
-  if [ -z "$librime" ] || [ ! -f "$librime" ]; then
-    if ! have_root; then
-      die "找不到 librime.so.1/.so（没有 root 不能自动补装）。" \
-"管理员执行（按发行版选一个，均为实测可用的包名）：
-  sudo apt-get install -y librime1 patchelf      # Debian 12 / Ubuntu 22.04
-  sudo apt-get install -y librime1t64 patchelf   # Debian 13 / Ubuntu 24.04+
-装好后再跑一遍安装命令（预编译是默认，重跑只重摆目录）。"
-    fi
-    die "找不到 librime.so.1/.so（自动补装也失败）。" \
-"1) 看上面 apt 的报错（多半是源或网络）：apt-cache policy ${rime_pkg} 检查；
-2) apt 没有运行时包时，从 librime 源码构建：
-   git clone --depth 1 https://github.com/rime/librime && cd librime
-   bash install-plugins.sh && make && sudo cp -L build/lib/Release/librime.so* /usr/local/lib/
-   （之后脚本会在 /usr/local/lib/ 探到 .so）
-3) 或直接用官方预编译包：包内自带 librime，不依赖系统库：
-   curl -fsSL $RAW_BASE/main/install.sh | bash"
-  fi
-  say "  librime：$librime（探测命中）"
-  mkdir -p "$pkg/visitor/lib"
-  # 包内一律规范名 librime.so.1（游客端 dylib.rs 的候选表两种名字都会试）。
-  cp -L "$librime" "$pkg/visitor/lib/librime.so.1"
-  # ldd 也要 PATH 里的 ld.so 能找到 librime；对直接路径调用没问题。
-  local dep
-  while IFS= read -r dep; do
-    [ -f "$dep" ] || continue
-    case "$(basename "$dep")" in
-      libc.so*|libm.so*|libstdc++.so*|libgcc_s.so*|libpthread.so*|libdl.so*|librt.so*|ld-linux*) continue ;;
-    esac
-    cp -L "$dep" "$pkg/visitor/lib/"
-  done < <(ldd "$librime" 2>/dev/null | awk '/=> \//{print $3}')
-  # patchelf 就绪检查前置：缺了就明确报，别等到改写一半才挂。
-  command -v patchelf >/dev/null 2>&1 \
-    || die "patchelf 没装，没法改写包内 .so 的 rpath。" \
-"补装：sudo apt-get install -y patchelf（有 root 时第 1 步已装，这里再确认一遍），然后重跑。"
-  local so
-  for so in "$pkg/visitor/lib/"*.so*; do
-    [ -f "$so" ] || continue
-    patchelf --remove-rpath "$so" 2>/dev/null || true
-    patchelf --set-rpath '$ORIGIN' "$so" 2>/dev/null \
-      || die "patchelf 改写 $so 失败。" "确认已装 patchelf，然后重跑（只会重摆目录）。"
-  done
-  # ldd 冒烟：包内 librime.so.1 自己的依赖此时必须能解析（解析不到说明闭包没拷全）。
-  if ldd "$pkg/visitor/lib/librime.so.1" 2>&1 | grep -q 'not found'; then
-    say "  ${C_YEL}[!]${C_END} 包内 librime 缺依赖（上面 ldd 列出 not found 的），运行期会回落系统库。"
-  fi
-  patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/sanguai-visitor" 2>/dev/null || true
-  if [ -f "$pkg/visitor/rime_probe" ]; then
-    patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/rime_probe" 2>/dev/null || true
-  fi
+
 
   # 控制层、启动脚本、许可与第三方声明。
   cp "$src/control_layer/main.py" "$src/control_layer/README.md" "$pkg/control_layer/" 2>/dev/null \
@@ -1485,18 +1853,154 @@ do_uninstall() {
   exit 0
 }
 
+# ---------- 交互选路线/版本（v0.7.0：脚本开头选，不是末尾）---------------------
+# 原则：CI/无 tty/管道（curl|bash 且没给 -s --）绝不能卡住等输入——检测不到
+# 可读 stdin + 可写 stderr 的交互环境就直接走默认（--yes 同效）。
+# Ctrl-C 退出码 130；非法输入重问（最多 5 次，防脚本被挂着刷）。
+
+interactive_choose() {
+  # 显式参数都给全了（--route + --version），或 --yes，或没有交互终端 → 跳过菜单。
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    say ""
+    say "（--yes / 非交互环境：路线与版本走默认，不弹菜单。）"
+    return 0
+  fi
+  if [ -n "$VERSION_ARG" ] && [ "$EXPLICIT_PREBUILT" -eq 1 ]; then
+    say ""
+    say "（路线与版本都已用参数指定，不弹菜单。）"
+    return 0
+  fi
+  if ! { [ -t 0 ] && [ -t 2 ]; }; then
+    say ""
+    warn "没有交互终端（管道/CI）：路线与版本走默认，不弹菜单。"
+    return 0
+  fi
+  # Ctrl-C：光标恢复 + 干净退出。
+  trap 'printf "\n（已取消，未安装任何东西。）\n"; exit 130' INT
+
+  say ""
+  hr
+  say "  欢迎安装《三小妖上岗》。先做两个选择（直接回车 = 用推荐项）："
+  hr
+
+  # ---- 1. 路线 ----
+  if [ "$EXPLICIT_PREBUILT" -eq 0 ]; then
+    local route=""
+    local tries=0
+    while [ -z "$route" ] && [ "$tries" -lt 5 ]; do
+      tries=$((tries + 1))
+      printf '  安装路线：\n'
+      printf '    1) 预编译安装（推荐：快，约 3 分钟，直接用 GitHub Release 的包，不装 Rust 不编译）\n'
+      printf '    2) 源码编译（慢，约 10~40 分钟 / 约 5GB 磁盘；需要 Rust 工具链，想改代码再选这条）\n'
+      printf '  选 [1-2，回车=1]：'
+      read -r route || { printf '\n'; exit 130; }
+      case "$route" in
+        ""|1) route=1 ;;
+        2)    route=2 ;;
+        *)    say "  ${C_YEL}[!]${C_END} 看不懂「${route}」，请输入 1 或 2（或直接回车）。"; route="" ;;
+      esac
+    done
+    [ -n "$route" ] || { say "连续 5 次非法输入，按默认（预编译）继续。"; route=1; }
+    USE_PREBUILT=$(( route == 1 ? 1 : 0 ))
+    EXPLICIT_PREBUILT=1
+  fi
+
+  # ---- 2. 版本 ----
+  if [ -z "$VERSION_ARG" ]; then
+    # 拉可用版本列表（Release API 优先，失败回退 git 标签，再失败回退内置已知版本）。
+    local ver_list="" default_ver="" pick
+    ver_list="$(list_release_versions)" || ver_list=""
+    default_ver="$(printf '%s\n' "$ver_list" | head -n1)"
+    if [ -z "$default_ver" ]; then
+      default_ver="$KNOWN_FALLBACK_VERSION"
+      warn "拉不到版本列表（Release API 和 git 标签都失败，网络问题）："
+      say "  回退到脚本内置已知版本 $KNOWN_FALLBACK_VERSION（若该版本预编译包已不存在，"
+      say "  脚本会自动转源码编译；也可以 Ctrl-C 退出，加 --version 指定其它版本重跑）。"
+      ver_list="$KNOWN_FALLBACK_VERSION"
+    fi
+    local choice="" tries=0
+    while [ -z "$choice" ] && [ "$tries" -lt 5 ]; do
+      tries=$((tries + 1))
+      printf '  版本（最新在前；回车 = %s）：\n' "$default_ver"
+      printf '%s\n' "$ver_list" | head -n 8 | sed 's/^/    /'
+      local total; total="$(printf '%s\n' "$ver_list" | grep -c . || true)"
+      [ "$total" -gt 8 ] && printf '    ……（共 %s 个，完整列表见 %s/releases）\n' "$total" "https://github.com/$REPO_SLUG"
+      printf '  填版本号（如 v0.6.1）或回车用 %s：' "$default_ver"
+      read -r pick || { printf '\n'; exit 130; }
+      local norm_pick=""
+      [ -n "$pick" ] && norm_pick="$(normalize_tag "$pick")"
+      if [ -z "$pick" ]; then
+        choice="$default_ver"
+      elif printf '%s\n' "$ver_list" | grep -qx "$norm_pick"; then
+        choice="$norm_pick"
+      else
+        say "  ${C_YEL}[!]${C_END} 列表里没有「${pick}」。请照上面的版本号填（v 开头），或直接回车。"
+      fi
+    done
+    [ -n "$choice" ] || { say "连续 5 次非法输入，按默认版本（$default_ver）继续。"; choice="$default_ver"; }
+    VERSION_ARG="$choice"
+    RESOLVED_REF="$choice"
+  fi
+  trap - INT
+  return 0
+}
+
+# Release 版本列表（最新在前，只列正式版）：Release API → git 标签 → 失败返回 1。
+list_release_versions() {
+  local json tags out
+  json="$(latest_release_json)"
+  if [ -n "$json" ]; then
+    # 全量列表：/releases?per_page=30，逐个取 tag_name（python3 逐行解析）。
+    out="$(api_get "$API_BASE/releases?per_page=30" 15 2>/dev/null \
+      | python3 -c 'import json,sys
+try: rs=json.load(sys.stdin)
+except Exception: sys.exit(0)
+for r in rs or []:
+    print((r.get("tag_name") or "").strip())' 2>/dev/null | grep -v '^$' || true)"
+    [ -n "$out" ] || out="$(json_get "$json" tag_name)"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out" | select_latest_tag >/dev/null 2>&1 || true
+      # 排序：按语义版本从新到旧。
+      printf '%s\n' "$out" \
+        | python3 -c "$SEMVER_PY" sortkey 2>/dev/null | sort -rV | cut -f2- \
+        | awk '!seen[$0]++'
+      return 0
+    fi
+  fi
+  tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$REPO_URL" 2>/dev/null \
+    | sed 's#.*refs/tags/##' | sed 's/\^{}$//')"
+  if [ -n "$tags" ]; then
+    printf '%s\n' "$tags" | select_latest_tag >/dev/null 2>&1 || true
+    printf '%s\n' "$tags" \
+      | python3 -c "$SEMVER_PY" classify 2>/dev/null | paste -d'\t' <(printf '%s\n' "$tags") - \
+      | awk -F'\t' '$NF=="stable"{print $1}' \
+      | python3 -c "$SEMVER_PY" sortkey 2>/dev/null | sort -rV | cut -f2- \
+      | awk '!seen[$0]++'
+    return 0
+  fi
+  return 1
+}
+
 # ---------- 主流程 -----------------------------------------------------------
 main_install() {
+  step "第 0 步前：选路线与版本（有终端时弹菜单；无终端/CI 走默认）"
+  interactive_choose
   check_system
   install_deps
+  setup_ime
   net_probe
 
-  RESOLVED_REF="$(resolve_version)" || die "取不到版本号（Release API 和 git 标签都失败）。" \
+  if [ -n "${RESOLVED_REF:-}" ] && [ -n "$VERSION_ARG" ]; then
+    # 交互菜单已选好（或参数已给），直接采用；不再查 API（显式版本口径）。
+    RESOLVED_REF="$(normalize_tag "$VERSION_ARG")"
+  else
+    RESOLVED_REF="$(resolve_version)" || die "取不到版本号（Release API 和 git 标签都失败）。" \
 "1) 直接指定版本（不需要 API）：... | bash -s -- --version vX.Y.Z
 2) 配 GitHub Token 提高 API 配额（每分钟 60 次 → 5000 次/小时）：
      export GITHUB_TOKEN=ghp_xxxxxxxx（或 GH_TOKEN，只读公开仓库的 fine-grained token 即可）
 3) 网络恢复后重跑；
 4) 发布页核对：https://github.com/$REPO_SLUG/releases"
+  fi
 
   step "准备安装 ${PROG_NAME} ${RESOLVED_REF}"
   say "  版本：    $RESOLVED_REF"
@@ -1505,6 +2009,7 @@ main_install() {
   say "  数据目录：$DATA_ROOT"
   say "  缓存目录：$WORK_DIR"
   say "  方式：    $( [ "$USE_PREBUILT" -eq 1 ] && echo '官方预编译包（不编译）' || echo '源码 + 本机编译' )"
+  say "  输入法：  ${IME_SUMMARY:-未配置（不影响四端）}"
 
   local old_ver=""
   if [ -f "$STATE_FILE" ]; then

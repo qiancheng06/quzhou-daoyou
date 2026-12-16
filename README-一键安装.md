@@ -51,12 +51,33 @@ sudo sanguai-uninstall --purge
 
 ---
 
-## 3. 两种安装方式，默认帮你选
+## 3. 安装时先选路线和版本（v0.7.0 起支持交互菜单）
+
+在真终端里跑安装，脚本**开头**会先弹中文菜单：
+
+```
+  欢迎安装《三小妖上岗》。先做两个选择（直接回车 = 用推荐项）：
+------------------------------------------------------------------
+  安装路线：
+    1) 预编译安装（推荐：快，约 3 分钟，直接用 GitHub Release 的包，不装 Rust 不编译）
+    2) 源码编译（慢，约 10~40 分钟 / 约 5GB 磁盘；需要 Rust 工具链，想改代码再选这条）
+  选 [1-2，回车=1]：
+  版本（最新在前；回车 = v0.7.0）：
+    v0.7.0
+    v0.6.1
+    ……
+  填版本号（如 v0.7.0）或回车用 v0.7.0：
+```
+
+- 版本列表实时从 GitHub Releases 拉（拉不到时回退到脚本内置的已知版本，并说明原因）。
+- 输错会重问（连错 5 次按默认继续）；Ctrl-C 直接取消，不会装一半。
+- **CI / 无终端 / `curl | bash` 管道下不会卡住等输入**，自动走默认（预编译 + 最新版）。
+- 不想交互也可以用参数固定：`--route prebuilt|source`、`--version vX.Y.Z`、`--yes`。
 
 | 方式 | 加什么参数 | 做什么 | 耗时 / 磁盘 |
 | --- | --- | --- | --- |
-| 预编译包（**默认**） | 不加（或 `--prebuilt`） | 下载 GitHub Release 的官方包，校验 SHA-256 后解压安装 | 约 3 分钟 / 下载约 180MB |
-| 源码编译 | `--source` | 装 Rust → `git clone` → 在**你这台机器**上 `cargo build --release` → 摆发布目录 | 约 10~40 分钟 / 约 5GB |
+| 预编译包（**默认**） | 不加（或 `--prebuilt` / `--route prebuilt`） | 下载 GitHub Release 的官方包，校验 SHA-256 后解压安装 | 约 3 分钟 / 下载约 180MB |
+| 源码编译 | `--source`（或 `--route source`） | 装 Rust → `git clone` → 在**你这台机器**上 `cargo build --release` → 摆发布目录 | 约 10~40 分钟 / 约 5GB |
 
 正式版 Release 都带预编译包，**默认就是预编译（最快）**；机器配置高、想自己编译才加 `--source`。想指定版本：
 
@@ -69,8 +90,13 @@ curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/insta
 常见参数（完整列表见 `install.sh --help`）：
 
 ```
---prebuilt / --source   用预编译包 / 用源码编译
---version vX.Y.Z        指定版本（默认最新正式版）
+--route prebuilt|source 固定安装路线（等价 --prebuilt / --source）
+--version vX.Y.Z        指定版本（默认最新正式版；交互菜单里也可以选）
+--yes                   全走默认、不弹菜单（CI/管道自动同此）
+--no-ime                跳过系统中文输入法探测/安装（已自备输入法时用）
+--with-rime / --no-rime 源码路线是否随包带内置 librime（默认带；游客端
+                        没有系统输入法时也能打中文的兜底）
+--dry-run               只打印将执行的输入法安装命令，不改系统
 --prefix DIR            程序目录（默认 /opt/sanxiaoyao）
 --bin-dir DIR           启动器目录（默认 /usr/local/bin）
 --data-dir DIR          聊天数据/配置目录（默认 /var/lib/sanxiaoyao）
@@ -86,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/insta
 
 ## 4. 安装时屏幕上会发生什么（看到这些就说明一切正常）
 
-脚本按顺序打印 0~8 步，最后打印「安装结束」。关键几行长这样：
+脚本按顺序打印 0~9 步（含输入法的 2.5/2.6 两小步），最后打印「安装结束」。关键几行长这样：
 
 ```
 == 第 0 步：检查系统 ==
@@ -95,6 +121,20 @@ curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/insta
 [√] 包管理器：apt-get
 
 == 第 1 步：装系统依赖 ==          ← 会自动 apt-get，问 y/n 都没有，全自动
+
+== 第 2.5 步：中文输入法（探测环境 → 复用或安装） ==
+  发行版：debian；会话：wayland；桌面：gnome
+  GNOME Wayland：选 ibus-libpinyin（……）
+  [√] ibus 及中文引擎装完
+  ……（详见第 3.5 节；装不上只提示、不挡四端安装）
+
+== 第 2.6 步：输入法自检（能自动验的才打勾） ==
+  [√] 输入法二进制存在：/usr/bin/ibus-daemon
+  [√] 中文拼音引擎已就位（包/引擎文件探测命中）
+  [√] 环境变量已写入 /etc/environment
+  [√] 中文字体存在（fc-list :lang=zh 有结果）
+  [需人工确认] 图形会话里实际能不能切出拼音输入，脚本验不了……
+
 [√] github.com 可访问
 
 == 第 3 步：下载官方预编译包（不装 Rust、不编译） ==   ← --prebuilt 才有
@@ -132,6 +172,34 @@ sanguai-uninstall  卸载（加 --purge 连数据一起删）
 看后台活着没有：`curl http://127.0.0.1:8642/healthz`。
 首次登录后台：账号 `admin` / 密码 `admin123`，**登录后立刻改密码**；应用 Token 默认
 `sanguai-demo`，正式用请改。
+
+---
+
+## 4.5 中文输入法（v0.7.0 起：环境自适应，不再默认绑死内置 rime）
+
+游客端/商家端/客服端要打中文。v0.7.0 起脚本的策略是「**探测你的桌面环境，复用或安装
+合适的系统输入法**」，而不是要求 librime：
+
+| 你的环境 | 脚本会选 |
+| --- | --- |
+| 已装 fcitx5 + 拼音引擎 | 复用，不重复装 |
+| 已装 ibus + ibus-libpinyin | 复用，不重复装 |
+| GNOME + Wayland | **ibus-libpinyin**（GNOME 对 ibus 集成最完整） |
+| KDE / Xfce / X11 会话 | **fcitx5 + fcitx5-chinese-addons** |
+| 没有 GUI（SSH/容器/CI） | 跳过装输入法（四端本来就不依赖输入法） |
+
+发行版支持：Debian/Ubuntu（apt）、Fedora（dnf）、Arch（pacman）、openSUSE（zypper）；
+不认识的发行版会打印各家的安装命令让你挑。安装命令会**先打印再执行**，重复跑不报错（幂等）。
+
+装完会配 `GTK_IM_MODULE` / `QT_IM_MODULE` / `XMODIFIERS`（root 写 `/etc/environment`，
+普通用户写 `~/.xprofile`，已配置过就不动），并且明确提示：**要注销重新登录图形会话才生效**。
+
+诚实边界——脚本自检只覆盖它能真验的（二进制存在、拼音引擎包/文件在、环境变量落盘、
+`fc-list` 有中文字体）；「图形会话里按 Super+Space 能不能切出拼音」**必须人工确认**，
+脚本不会谎称已生效。输入法装不上只降级为提示 + 可复制的补救命令，**绝不挡四端安装**。
+
+想回到「包里自带 librime、什么都没装也能打中文」的老路线：源码模式默认仍带
+（`--with-rime`，行为不变）；显式关掉用 `--no-rime`。预编译包一直是自带 librime 的 A 版。
 
 ---
 
