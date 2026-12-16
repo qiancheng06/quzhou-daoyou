@@ -15,7 +15,8 @@
 #        默认：直接下 GitHub Release 的官方预编译包（约 180MB，约 3 分钟，不装 Rust 不编译）
 #        --source：装 Rust → 浅克隆仓库该版本 → 本机 cargo build --release → 摆发布目录
 #        （约 10~40 分钟、约 5GB 磁盘；指定版本没有预编译包时也会自动退回这条路）
-#        注：源码路线默认仍带内置 librime（游客端 A 版行为不变）；预编译包同理。
+#        注：源码路线默认仍带内置 librime（游客端行为不变）；Linux 预编译包同理。
+#        Windows 预编译包 2026-12-16 起只提供 B 版（不带引擎，走系统输入法）。
 #        不想要内置 rime、走系统输入法，加 --no-rime（只影响源码路线的摆目录）。
 #        反过来想显式保留内置 rime：--with-rime（= 默认行为，写着防误会）。
 #   4. 四个程序（visitor / merchant / support / server）装进 /opt/sanxiaoyao/current，

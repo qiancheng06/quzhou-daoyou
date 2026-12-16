@@ -101,20 +101,22 @@ DDD 每一层各是一个 Rust `dylib`：`sanguai_domain.dll`、`sanguai_applica
 
 ### 三端分发结构（从 Actions 下载的 artifact 长这样）
 
-Windows 产物分**两个版本**，各自的 artifact 名字一眼可分：
-`SanXiaoYao-Windows-A-内嵌输入法`（自带 librime 拼音引擎 + 65,125 条通用词
-+ 景区专有词〔江郎山、衢州一线〕，主机什么都不用装也能打整句中文）与
-`SanXiaoYao-Windows-B-仅系统输入法`（不打包引擎，中文靠主机自带输入法；
-主机没装中文输入法就打不出中文）。A 版包内 `third-party/` 带 librime（BSD-3）
-与 Rime 数据（LGPL-3.0 / Apache-2.0）许可证全文及「可提供源码」说明。Release 里对应的 zip 用英文名
-`SanXiaoYao-Windows-A-embedded-ime-v<版本>.zip` / `SanXiaoYao-Windows-B-system-ime-v<版本>.zip`
+Windows 产物**只提供一个版本**（B 版）：`SanXiaoYao-Windows-B-仅系统输入法`
+（不打包引擎，中文靠主机自带的输入法——Windows 自带的微软拼音即可；与 Linux 侧
+「默认走系统输入法」的新策略一致）。主机没装任何中文输入法就打不出中文，
+请先在系统「设置 → 时间和语言 → 语言」里装上中文（简体）。
+Release 里对应的 zip 用英文名
+`SanXiaoYao-Windows-B-system-ime-v<版本>.zip`
 （GitHub 发布页会把资产名里的中文替换成 `-`，英文名下载稳定；两种名字是同一个包）。
-两个 artifact 解压后结构相同，
+（历史：v0.5.0~v0.6.1 曾同时提供自带 librime 引擎的 A 版
+`SanXiaoYao-Windows-A-embedded-ime-v<版本>.zip`，2026-12-16 起下架，只留 B 版；
+源码路线仍可用 `--features embedded-ime` 自行编出引擎版。）
+artifact 解压后，
 **三个一级文件夹各装一个端**，每个文件夹都是「exe + 它运行所需的全部 dll + 一份怎么运行」
-的自包含组合（A 版游客端另带 `rime.dll` 与词库）：
+的自包含组合：
 
 ```
-SanXiaoYao-Windows-A-内嵌输入法/   （B 版目录名把 A-内嵌输入法 换成 B-仅系统输入法）
+SanXiaoYao-Windows-B-仅系统输入法/
 ├── visitor/                     游客端
 │   ├── sanguai-visitor.exe
 │   ├── sanguai_domain.dll
@@ -219,11 +221,11 @@ Linux 发布包（`Build Linux` 工作流）固定在 **ubuntu-22.04** runner �
 
 GitHub Actions 在 windows-latest 上整 workspace 构建，把产物按端拆成 `visitor/`、
 `merchant/`、`server/` 三个一级文件夹（每个都带同一套 dll 与 std dll），连同资源与清单
-打成 artifact 上传：`.github/workflows/build-windows.yml` 出 **A 版**
-（artifact `SanXiaoYao-Windows-A-内嵌输入法`，Release zip `SanXiaoYao-Windows-A-embedded-ime-v<版本>.zip`），
-`.github/workflows/build-windows-b.yml` 出 **B 版**
+打成 artifact 上传：`.github/workflows/build-windows-b.yml` 出 **B 版（唯一发布版）**
 （artifact `SanXiaoYao-Windows-B-仅系统输入法`，Release zip `SanXiaoYao-Windows-B-system-ime-v<版本>.zip`，
-用 `--no-default-features` 编，不含引擎；资源/文档/控制层与 A 版一样带齐）。
+用 `--no-default-features` 编，不含引擎；资源/文档/控制层带齐）。
+（`.github/workflows/build-windows.yml` 的 A 版〔自带 rime 引擎〕自 2026-12-16 起
+不再向 Release 发资产，只作引擎版构建验证保留；要引擎版请源码自行编译。）
 打包时会自检：任一端缺 exe / 三个业务 dll / std dll
 就直接让构建失败，不会上传残缺包。
 

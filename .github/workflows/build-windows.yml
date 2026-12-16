@@ -1780,9 +1780,12 @@ jobs:
           path: dist/**
           if-no-files-found: error
 
-      # 只有打 tag 时才打包并挂到 GitHub Release；普通 push 只产出 Actions 临时产物
-      - name: Package release zip
-        if: startsWith(github.ref, 'refs/tags/v')
+      # 2026-12-16 起：A 版（内嵌输入法）不再发布到 GitHub Release（Windows 只发 B 版）。
+      # 以下打包与发布步骤已停用：保留构建验证（上方 build/dist 自检照跑，作为引擎版
+      # 「随时能编出」的持续验证），但不再产出 Release 资产。要恢复发布，把本 step 与
+      # 「Publish GitHub Release」的 if 从 never 改回 tag 触发即可。
+      - name: Package release zip (disabled 2026-12-16)
+        if: never()
         shell: pwsh
         env:
           # gh 不认默认的 GITHUB_TOKEN 变量名，必须显式给 GH_TOKEN。
@@ -1835,9 +1838,10 @@ jobs:
           $bytes = (Get-ChildItem dist -Recurse -File | Measure-Object -Property Length -Sum).Sum
           Write-Host "A 版解压后总字节数 = $bytes B"
 
-      # Windows 流水线也往同一个 release 挂它的 zip，body 与 Linux 流水线保持一致。
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      # 2026-12-16 起 A 版不再向 Release 发资产（Windows 只发 B 版，见 build-windows-b.yml）。
+      # 保留此 step 结构便于恢复：if 从 never() 改回 tag 触发即可重新发布。
+      - name: Publish GitHub Release (disabled 2026-12-16)
+        if: never()
         uses: softprops/action-gh-release@v2
         with:
           files: SanXiaoYao-Windows-A-embedded-ime-${{ github.ref_name }}.zip

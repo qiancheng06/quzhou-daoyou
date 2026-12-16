@@ -9,31 +9,29 @@
 
 1. 用浏览器打开发布页：`https://github.com/monikalnbo/quzhou-daoyou/releases`。
 2. 选最上面那个版本（标题形如 `三小妖上岗 v0.5.16`，版本号比这里写的更新就用新的）。
-3. 在页面下方 **Assets** 里按需要挑**一个** Windows 包下载：
-   - `SanXiaoYao-Windows-A-embedded-ime-v<版本号>.zip`（**A 版**，推荐）：
-     包里自带拼音输入法引擎，**电脑什么都不用装**，游客就能打中文（整句、候选、翻页）。
-     **能打**：常用规范词 + 景区专有词（江郎山、廿八都、龙游石窟、导游线路这类整词直接上屏）；
-     **打不出**：极冷僻字、繁体字、引擎里没有词条的生造词（只能逐字选或打不出来）。
-   - `SanXiaoYao-Windows-B-system-ime-v<版本号>.zip`（**B 版**，省体积）：不带输入法引擎。
+3. 在页面下方 **Assets** 里下载 Windows 包：
+   - `SanXiaoYao-Windows-B-system-ime-v<版本号>.zip`：**唯一提供的版本**，不带输入法引擎。
      中文完全靠电脑系统的中文输入法（Windows 自带的微软拼音即可）；
-     **如果这台电脑没装任何中文输入法，B 版打不出中文**，只能打字母和数字。
+     **如果这台电脑没装任何中文输入法，打不出中文**，只能打字母和数字——
+     请先在系统「设置 → 时间和语言 → 语言」里装上中文（简体）并设为默认输入法（只需一次）。
      能打什么完全取决于这台电脑装的输入法（装了微软拼音就是它支持的全部中文）。
+     这与 Linux 侧的新策略一致：默认走系统输入法，不随包带引擎。
+   - （历史：v0.5.0~v0.6.1 曾同时提供自带 rime 引擎的 A 版，2026-12-16 起下架。）
    - 文件名里的版本号跟着发布走，以页面上的实际名字为准。
    - 仓库是公开的，不需要登录 GitHub。
 
-> 想从 Actions 下也可以（需要登录 GitHub，产物会过期）：Actions → **Build Windows**
-> （B 版是 **Build Windows B (system IME only)**）→ 最新一次带绿色对勾的运行 →
-> 页面最下面 **Artifacts** → `SanXiaoYao-Windows-A-内嵌输入法` /
-> `SanXiaoYao-Windows-B-仅系统输入法`。
+> 想从 Actions 下也可以（需要登录 GitHub，产物会过期）：Actions →
+> **Build Windows B (system IME only)** → 最新一次带绿色对勾的运行 →
+> 页面最下面 **Artifacts** → `SanXiaoYao-Windows-B-仅系统输入法`。
 
-> 说明：Actions 的 artifact 名字带中文（`A-内嵌输入法` / `B-仅系统输入法`），
-> Release 里的 zip 文件名用英文（`A-embedded-ime` / `B-system-ime`）——GitHub 发布页会把
+> 说明：Actions 的 artifact 名字带中文（`B-仅系统输入法`），
+> Release 里的 zip 文件名用英文（`B-system-ime`）——GitHub 发布页会把
 > 中文文件名改成 `-`，英文名下载时才对得上。两种名字指的是同一个包。
 
 ## 第 2 步：解压
 
-1. 找到下载好的 Windows 包（`SanXiaoYao-Windows-A-embedded-ime-….zip` 或
-   `SanXiaoYao-Windows-B-system-ime-….zip`，一般在「下载」文件夹里）。
+1. 找到下载好的 Windows 包（`SanXiaoYao-Windows-B-system-ime-….zip`，
+   一般在「下载」文件夹里）。
 2. 右键它，选 **全部解压缩…**（不要直接双击进压缩包再拖单个文件）。
 3. 解压到一个**全英文、没有空格的路径**，例如 `D:\sanxiaoyao`。
 4. 不要放在 `C:\Program Files` 下面，也不要放在网络盘或 OneDrive 同步目录里。
@@ -50,8 +48,6 @@ SanXiaoYao-Windows\
 │   ├── sanguai_application.dll
 │   ├── sanguai_infrastructure.dll
 │   ├── std-<一串字母数字>.dll       ← 工具链 dll，名字不固定，有就行
-│   ├── rime.dll                   ← 中文拼音引擎，必须和 exe 放一起（B 版没有这个文件）
-│   ├── rime_probe.exe             ← 现场自检用，平时不用点（B 版没有）
 │   └── 怎么运行.txt
 ├── merchant\       商家端
 │   ├── sanguai-merchant.exe       ← 双击这个
@@ -76,9 +72,10 @@ SanXiaoYao-Windows\
 只拷 exe 出去是打不开的；要单独拷走某一端，请把**整个子文件夹**（例如整个
 `visitor\`）一起拷。
 
-`visitor\rime.dll` 是自绘键盘打中文用的拼音引擎，**不用另外安装输入法**。
-它起不来时候选条会显示「自带词库」，程序自动退回自带的景区常用词，仍然能打字；
-把 `rime.dll` 放回 `visitor\` 后点一下候选条上的「重试」即可恢复，不用重启。
+游客打中文用**这台电脑系统的中文输入法**（Windows 自带的微软拼音就行），包里不带
+输入法引擎。这台电脑没装中文输入法的话，先在系统「设置 → 时间和语言 → 语言」里
+装上中文（简体）并设为默认（只需一次）。（老版 A 包里 `visitor\rime.dll` 是自带引擎，
+2026-12-16 起 Release 只提供 B 版，不再随包带引擎。）
 
 ## 第 4 步：先开后台，再开游客端 / 商家端 / 客服端
 
