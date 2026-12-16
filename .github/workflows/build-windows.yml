@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则取 git tag / 分支名）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -41,6 +46,9 @@ jobs:
 
       - name: Build onefile exe
         shell: pwsh
+        # P2（v0.6.1）：控制层版本号编译期注入（与 Rust 端 BUILD_VERSION 同口径）。
+        env:
+          SANGUAI_BUILD_VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
           pyinstaller --onefile --name sanguai-control --distpath control_layer/dist --workpath control_layer/build --specpath control_layer control_layer/main.py
@@ -119,6 +127,9 @@ jobs:
       # 整个 workspace 一起构建：三层 DDD 库各产出一个 dll，
       # 四个 exe 与同一套 dll 配套（不要分开构建，否则 dll 不是同一批）
       - name: Build release (workspace)
+        # P2（v0.6.1）：版本号编译期注入（SANGUAI_BUILD_VERSION，详见 linux 工作流同名注释）。
+        env:
+          SANGUAI_BUILD_VERSION: ${{ inputs.version || github.ref_name }}
         run: cargo build --release --workspace
 
       # 分发形态：四个一级文件夹（visitor / merchant / server / support），

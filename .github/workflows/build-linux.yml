@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则取 git tag / 分支名）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -40,6 +45,11 @@ jobs:
       # 与 Windows 同一套构建方式：workspace 整体构建，prefer-dynamic + rpath
       # （$ORIGIN 与 $ORIGIN/deps）由仓库 .cargo/config.toml 统一设置。
       - name: Build release (workspace)
+        # P2（v0.6.1）：版本号编译期注入——SANGUAI_BUILD_VERSION 优先取 git tag，
+        # 手动触发可用 inputs.version 覆盖；本地 debug 构建无此变量时，
+        # 代码回退 CARGO_PKG_VERSION（workspace 版本，已同步 bump）。
+        env:
+          SANGUAI_BUILD_VERSION: ${{ inputs.version || github.ref_name }}
         run: cargo build --release --workspace
 
       # librime 是运行时 dlopen 的，不是链接依赖，但包里要带上它（景区机器
@@ -189,6 +199,10 @@ jobs:
           python3 control_layer/main.py --selftest
 
       - name: Build control layer (onefile, no Python required at runtime)
+        # P2（v0.6.1）：控制层版本号同样编译期注入（main.py 读 SANGUAI_BUILD_VERSION，
+        # 没有时回退内置 0.6.1），与 Rust 端 BUILD_VERSION 同一口径。
+        env:
+          SANGUAI_BUILD_VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           set -euo pipefail
           pyinstaller --onefile --name sanguai-control \
