@@ -103,27 +103,37 @@ impl SledPlatformStore {
             );
             return;
         }
-        // P1-2：首开空库播种**随机** app token（CSPRNG），
-        // 不再落代码里写死的 DEFAULT_TOKEN。CI / 部署脚本可用
-        // SANXIAOYAO_APP_TOKEN 指定可重复口径；token 由服务端
-        // 启动日志与 UI 显示（后台界面本来就展示），不靠猜默认值。
+        // P0（v0.6.1）：首开空库播种 token 改用**内置演示 token**（`DEFAULT_TOKEN`），
+        // 与三端（游客 / 商家 / 客服）出厂连接配置里的 token 一致——开箱即连，
+        // 不再出现「服务端首开随机 token、三端拿着演示 token 连不上」的断链。
+        //
+        // 幂等与升级路径：播种只在空库首开（写 `seeded` 标记之前）执行一次；
+        // 已有安装库里的 `app_token` 键不会被本逻辑触碰。想换随机强 token，
+        // 只能由管理员在后台总览页显式保存（`save_app_token`），不会被升级重置。
+        // CI / 部署脚本仍可用 SANXIAOYAO_APP_TOKEN（≥32 字符）指定可重复口径。
         let env_token = std::env::var("SANXIAOYAO_APP_TOKEN").ok();
         let token = match env_token.as_deref() {
             // P1-2：注入 token 至少 128 bit 熵（32 hex）才算「强凭据」；
             // 12 字符演示值（如 CI 的 sanguai-demo）不再豁免——那正是
             // 评审说的「生产默认弱凭据」。CI 测试注入值已同步加长。
             Some(t) if t.chars().count() >= 32 => t.to_string(),
-            _ => {
-                // 环境变量没设（或太短不安全）→ 随机 token，并打一次性日志。
-                let t = crate::support::rand_hex(16);
-                crate::applog::info(
-                    "启动",
-                    format!("首开生成随机应用 token（API 调用方 X-App-Token）：{t}"),
-                );
-                t
-            }
+            // 没设（或太短不安全）→ 与三端内置值对齐的演示 token：开箱可连。
+            _ => crate::DEFAULT_TOKEN.to_string(),
+        };
+        // P0（v0.6.1）：把来源一并落库，供后台总览页展示（环境变量 / 内置演示值）。
+        let src = if env_token.as_deref().map(|t| t.chars().count() >= 32).unwrap_or(false) {
+            "环境变量 SANXIAOYAO_APP_TOKEN"
+        } else {
+            "内置演示值（出厂）"
         };
         db_put_json(&self.db, "app_token", &token);
+        db_put_json(&self.db, "app_token_src", &src.to_string());
+        crate::applog::info(
+            "启动",
+            format!(
+                "应用 token 已就绪（来源：{src}；管理员可在后台总览页修改，三端需同步更新）"
+            ),
+        );
         db_put_json(&self.db, "advertise_addr", &String::new());
         // 播种主体已全部成功才打标记（见上方 P1-8 说明）。
         if let Err(e) = self.db.insert("seeded", "1") {
@@ -1036,10 +1046,11 @@ impl ConfigRepository for SledPlatformStore {
     }
 
     fn app_token(&self) -> String {
-        // P1-2：库里没有（理论上只在极旧数据目录）不再回退默认 token，
-        // 而是现场生成并落库——「默认口令」本身就是可被离线猜到的弱点。
+        // P0（v0.6.1）：库里没有（极旧数据目录 / 异常缺键）时回退到内置演示 token
+        // 并落库，保持与三端出厂配置一致——连不上时先保证「能连」，需要强 token
+        // 由管理员在后台总览页显式改。换过的库不受影响（键存在就原样返回）。
         db_get_json(&self.db, "app_token").unwrap_or_else(|| {
-            let token = crate::support::rand_hex(16);
+            let token = crate::DEFAULT_TOKEN.to_string();
             db_put_json(&self.db, "app_token", &token);
             token
         })
@@ -1047,6 +1058,24 @@ impl ConfigRepository for SledPlatformStore {
 
     fn save_app_token(&self, token: &str) {
         db_put_json(&self.db, "app_token", &token.to_string());
+        // P0（v0.6.1）：管理员显式保存 = 切到「用户配置」来源。
+        db_put_json(&self.db, "app_token_src", &"管理员配置（后台总览页保存）".to_string());
+    }
+
+    /// P0（v0.6.1）：当前 token 来源三态：环境变量 / 管理员配置 / 内置演示值。
+    /// 只在播种 / 保存时写一次，这里读回；读不到时按值推断兜底。
+    fn token_source(&self) -> String {
+        if std::env::var("SANXIAOYAO_APP_TOKEN").map(|t| t.chars().count() >= 32).unwrap_or(false) {
+            return "环境变量 SANXIAOYAO_APP_TOKEN".to_string();
+        }
+        db_get_json::<String>(&self.db, "app_token_src").unwrap_or_else(|| {
+            // 极旧库没有来源标记：按当前值推断。
+            match db_get_json::<String>(&self.db, "app_token") {
+                Some(t) if t == crate::DEFAULT_TOKEN => "内置演示值（出厂）".to_string(),
+                Some(_) => "此前保存过的自定义值".to_string(),
+                None => "内置演示值（出厂）".to_string(),
+            }
+        })
     }
 
     fn advertise_addr(&self) -> String {

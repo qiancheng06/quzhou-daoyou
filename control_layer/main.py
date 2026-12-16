@@ -36,10 +36,13 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.5.16"
+VERSION = os.environ.get("SANGUAI_BUILD_VERSION", "0.6.1")
 DEFAULT_PORT = 8650
 DEFAULT_RUST = "http://127.0.0.1:8642"
-DEFAULT_APP_TOKEN = "sanguai-demo"
+# P0（v0.6.1）：与 Rust 端 DEFAULT_TOKEN / 三端内置值对齐的出厂演示 token——
+# 老值 "sanguai-demo" 只有 12 字符且与三端不一致，控制层反向代理会 401。
+# 打包脚本可用 SANGUAI_BUILD_VERSION 在构建期注入版本号（见 PyInstaller 打包说明）。
+DEFAULT_APP_TOKEN = "ci-sanguai-demo-0123456789abcdef"
 
 # Windows 控制台默认代码页（cp1252 / cp936）编码不了中文日志，会把「自检通过」变成
 # UnicodeEncodeError 直接退出。这里把标准输出切到 UTF-8 且不因编码失败中断；
@@ -610,6 +613,16 @@ def serve(cfg, port, selftest=False):
         log(f"控制层已启动：http://{cfg.get('listen_host', '127.0.0.1')}:{port}")
         log(f"管理 token：{state.cfg['control_token']}（已写进 {CONFIG_PATH}）")
         log(f"反向代理目标：{Handler.rust_base}")
+        # P1（v0.6.1）：客服口令的醒目指引块——控制层拿不到 Rust 后端的
+        # kefu 口令本体（那是随机值，只在 Rust 后台首开横幅 / 总览页可见），
+        # 但启动时把「去哪找、找不到怎么办」讲清楚，避免用户翻日志。
+        line = "=" * 62
+        print(f"\n{line}", flush=True)
+        print("  客服（kefu）登录口令在哪里？", flush=True)
+        print("  · 首次启动 Rust 后台时，控制台横幅里显示过一次；", flush=True)
+        print("  · 忘了 / 没抄到：打开后台「总览」页 → 点「重置客服口令」，", flush=True)
+        print("    新口令立即显示在那里（旧登录同时全部失效）。", flush=True)
+        print(f"{line}\n", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -42,10 +42,20 @@ pub fn load_seed() -> KbSeed {
 }
 
 // ---------------- 常量 ----------------
-/// CI / 集成测试统一注入的应用 token（P1-2）。≥32 hex（128 bit），
-/// 满足 sled_store 首开的强凭据门槛；生产环境首开仍走 CSPRNG 随机值，
-/// 代码里不再有任何「生产可用的默认弱 token」。
+/// 出厂演示 token：**服务端首开播种值与三端内置连接值共用同一个**，
+/// 保证默认安装三端开箱即连（P0 v0.6.1）。≥32 hex（128 bit），满足
+/// sled_store 首开的强凭据门槛；CI 也注入同一个值做集成测试口径。
+/// 管理员可在后台总览页改掉（`save_app_token`），改后以库里的为准。
 pub const DEFAULT_TOKEN: &str = "ci-sanguai-demo-0123456789abcdef";
+/// P2（v0.6.1）：统一版本号——唯一事实来源。CI / 打包脚本通过
+/// `SANGUAI_BUILD_VERSION` 环境变量在**编译期**注入（如 tag `v0.6.1` →
+/// `0.6.1`）；本地 debug 构建没注入时回退 `CARGO_PKG_VERSION`
+/// （workspace 里的 crate 版本，已同步 bump），保证日志里的版本号
+/// 与发布包一致。四端启动日志、关于信息都从这里取，不再各自写死。
+pub const BUILD_VERSION: &str = match option_env!("SANGUAI_BUILD_VERSION") {
+Some(v) => v,
+None => env!("CARGO_PKG_VERSION"),
+};
 /// 后台默认端口（**唯一默认值来源**）。
 /// 运行时用 `SANGUAI_PORT` 覆盖；监听地址由
 /// `http_server::resolve_addr()` 统一算出，界面 / 文档不得再各自写死。
