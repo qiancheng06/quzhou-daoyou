@@ -288,6 +288,10 @@ fn ai_settings(&self) -> AiSettings;
 fn save_ai_settings(&self, settings: &AiSettings);
 fn app_token(&self) -> String;
 fn save_app_token(&self, token: &str);
+/// P0（v0.6.1）：当前生效 token 的来源（展示用，如「内置演示值 / 环境变量 / 管理员配置」）。
+fn token_source(&self) -> String {
+"内置演示值（出厂）".to_string()
+}
 fn advertise_addr(&self) -> String;
 fn save_advertise_addr(&self, addr: &str);
 }
@@ -448,6 +452,37 @@ s = s.clamp(35, 90);
 s
 }
 
+/// P2（v0.6.1）：条目对输入的「特异性」——(命中关键词个数, 最长命中词字数)。
+/// 用于同分平局排序：命中词更多、关键词更长（更具体）的条目优先，
+/// 让新加的专门词条压过旧的泛化词条。
+pub fn specificity(entry: &QaEntry, input: &str) -> (usize, usize) {
+let mut hits = 0usize;
+let mut longest = 0usize;
+for kw in &entry.k {
+if !kw.is_empty() && input.contains(kw.as_str()) {
+hits += 1;
+longest = longest.max(kw.chars().count());
+}
+}
+(hits, longest)
+}
+
+/// P2（v0.6.1）：统一排序比较器——分数降序 → 特异性（命中词数、最长命中词）
+/// 降序 → 索引降序（同分同特异性时**新词条胜出**，后加的覆盖先加的）。
+fn cmp_ranked(
+a: &(i64, usize, &QaEntry),
+b: &(i64, usize, &QaEntry),
+input: &str,
+) -> std::cmp::Ordering {
+b.0.cmp(&a.0)
+.then_with(|| {
+let (ha, la) = Self::specificity(a.2, input);
+let (hb, lb) = Self::specificity(b.2, input);
+hb.cmp(&ha).then(lb.cmp(&la))
+})
+.then(b.1.cmp(&a.1))
+}
+
 pub fn top_matches<'a>(entries: &'a [QaEntry], input: &str, n: usize) -> Vec<&'a QaEntry> {
 let mut scored: Vec<(i64, usize, &QaEntry)> = entries
 .iter()
@@ -455,7 +490,7 @@ let mut scored: Vec<(i64, usize, &QaEntry)> = entries
 .map(|(i, e)| (Self::score(e, input), i, e))
 .filter(|(s, _, _)| *s > 0)
 .collect();
-scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+scored.sort_by(|a, b| Self::cmp_ranked(a, b, input));
 scored.into_iter().take(n).map(|(_, _, e)| e).collect()
 }
 
@@ -553,7 +588,8 @@ let mut scored: Vec<(i64, usize, &QaEntry)> = entries
 .map(|(i, e)| (MatchingService::score(e, message), i, e))
 .filter(|(s, _, _)| *s > 0)
 .collect();
-scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+// P2（v0.6.1）：特异性优先、平局新词条胜出（与 top_matches 一致）。
+scored.sort_by(|a, b| MatchingService::cmp_ranked(a, b, message));
 let best_score = scored.first().map(|(s, _, _)| *s).unwrap_or(0);
 let hit = scored.iter().any(|(s, _, _)| *s >= threshold);
 if!hit {
@@ -752,6 +788,100 @@ mod answer_policy_tests {
         let full = r#"{"base_url":"u","api_key":"k","model":"m","ai_enabled":true,"answer_confidence_threshold":60}"#;
         let s2: AiSettings = serde_json::from_str(full).unwrap();
         assert_eq!(s2.answer_confidence_threshold, 60);
+    }
+
+    // ===== P2（v0.6.1）：新增词条应压过旧的泛化词条 =====
+
+    #[test]
+    fn newer_specific_entry_beats_older_generic_entry() {
+        // 旧泛化词条（先建，关键词「胡柚」）+ 新专门词条（后建，
+        // 关键词「胡柚保存」更长）。问「胡柚怎么保存」时同分（都靠
+        // 各自最长命中词拿分），特异性规则应让新专门词条胜出。
+        let entries = vec![
+            QaEntry {
+                k: vec!["胡柚".into()],
+                q: "胡柚是什么？".into(),
+                a: "常山特产柚子。".into(),
+            },
+            QaEntry {
+                k: vec!["胡柚保存".into()],
+                q: "胡柚怎么保存？".into(),
+                a: "阴凉通风处存放，避免暴晒。".into(),
+            },
+        ];
+        let got = QuestionAnsweringService::answer_local(
+            &entries,
+            "dujiao",
+            "胡柚怎么保存",
+            0,
+            DEFAULT_CONFIDENCE_THRESHOLD,
+        );
+        match got {
+            LocalAnswer::Answered { text, .. } => {
+                assert!(
+                    text.contains("阴凉通风"),
+                    "应命中新加的专门词条（胡柚保存），实际回答：{text}"
+                );
+            }
+            _ => panic!("应命中知识库"),
+        }
+    }
+
+    #[test]
+    fn tie_on_score_and_specificity_goes_to_newer_entry() {
+        // 两条词条的关键词对同一输入完全同构（同分、同特异性），
+        // 索引大的（后加的）应胜出——管理员后加的覆盖先加的。
+        let entries = vec![
+            QaEntry {
+                k: vec!["停车".into()],
+                q: "停车方便吗？".into(),
+                a: "旧答案：路边可停。".into(),
+            },
+            QaEntry {
+                k: vec!["停车".into()],
+                q: "停车方便吗（更新版）？".into(),
+                a: "新答案：有专用停车场。".into(),
+            },
+        ];
+        let got = QuestionAnsweringService::answer_local(
+            &entries,
+            "dujiao",
+            "停车",
+            0,
+            DEFAULT_CONFIDENCE_THRESHOLD,
+        );
+        match got {
+            LocalAnswer::Answered { text, .. } => {
+                assert!(
+                    text.contains("专用停车场"),
+                    "同分同特异性时应取新词条，实际回答：{text}"
+                );
+            }
+            _ => panic!("应命中知识库"),
+        }
+    }
+
+    #[test]
+    fn top_matches_orders_by_specificity_then_recency() {
+        // top_matches 与 answer_local 必须口径一致。
+        let entries = vec![
+            QaEntry {
+                k: vec!["门票".into()],
+                q: "门票问题（泛）".into(),
+                a: "泛化答案".into(),
+            },
+            QaEntry {
+                k: vec!["江郎山门票".into()],
+                q: "江郎山门票（专门）".into(),
+                a: "专门答案".into(),
+            },
+        ];
+        let top = MatchingService::top_matches(&entries, "江郎山门票多少钱", 2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(
+            top[0].a, "专门答案",
+            "更长的关键词（更具体）应排第一"
+        );
     }
 }
 
