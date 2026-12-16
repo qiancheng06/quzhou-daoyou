@@ -351,6 +351,11 @@ impl ConfigRepository for OfflineStore {
         *self.token.write().unwrap() = token.to_string();
     }
 
+    /// P0（v0.6.1）：内存实现固定报「内置演示值」，演示 / 测试用足够。
+    fn token_source(&self) -> String {
+        "内置演示值（出厂）".to_string()
+    }
+
     fn advertise_addr(&self) -> String {
         String::new()
     }

@@ -586,6 +586,10 @@ async fn ping(
     Query(q): Query<PingQuery>,
 ) -> Json<serde_json::Value> {
     let mut body = serde_json::json!({"ok": true, "service": "sanguai-server"});
+    // P2（v0.6.1）：ping 回包带统一版本号，四端「关于 / 排查」时不用翻日志。
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("version".to_string(), serde_json::json!(crate::BUILD_VERSION));
+    }
     // 退出校验是**旁路字段**：不带 exit_check 时回包和以前一模一样（老客户端不受影响）。
     let asked = q
         .exit_check
@@ -819,6 +823,20 @@ async fn chat(
         redact: st.traces.config().redact,
     };
     let t0 = std::time::Instant::now();
+    // P2（v0.6.1）：游客在转人工会话里发的新消息要刷新客服会话的活跃
+    // 时间（`visitor_pseudo` == `device_id`，见 support_request_handler），
+    // 否则回收器只看 `last_activity_ms` 会把「游客刚说话、客服还没回」
+    // 的活跃会话误判成超时踢回队列。
+    if req.context == "visitor" {
+        if let Some(pseudo) = req
+            .device_id
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            st.support.refresh_activity_by_pseudo(pseudo, &message);
+        }
+    }
     let resp = tokio::task::spawn_blocking(move || -> Result<ChatResponse, (StatusCode, String)> {
         // 在这个阻塞线程里开追踪上下文；应用层与网关都不改签名，
         // 网关读线程局部上下文把每次模型调用明细挂在同一 trace 上。
