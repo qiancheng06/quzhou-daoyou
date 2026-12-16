@@ -149,6 +149,7 @@
 | GET | `/admin/session` | **需管理员/客服 token**：当前会话与配置摘要 | `{username, sources, personas, control}` |
 | POST | `/admin/logout` | **需管理员 token**：注销当前 token | `{logged_out}` |
 | POST | `/admin/password` | **需管理员 token**：改管理员密码（≥6 位，旧 token 全部失效） | `{ok}` |
+| POST | `/admin/support-password` | **需管理员 token**：重置客服口令（`new_password` 留空 → 随机 12 位 hex；非空 ≥6 位；该客服旧登录 token 全部失效，明文只在本次响应回显一次） | `{ok, username, new_password}` |
 | GET / PUT | `/admin/models` | **需管理员 token**：模型来源列表（Key 打码）/ 整批保存 | `[ModelSource]` |
 | GET | `/admin/models/export` | **需管理员 token**：导出配置 JSON（Key 打码） | `{json}` |
 | POST | `/admin/models/import` | **需管理员 token**：导入 JSON（非法整批拒绝、线上不变） | `[ModelSource]` |
