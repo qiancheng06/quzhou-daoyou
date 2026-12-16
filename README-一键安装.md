@@ -55,10 +55,10 @@ sudo sanguai-uninstall --purge
 
 | 方式 | 加什么参数 | 做什么 | 耗时 / 磁盘 |
 | --- | --- | --- | --- |
-| 源码编译（默认） | 不加（或 `--source`） | 装 Rust → `git clone` → 在**你这台机器**上 `cargo build --release` → 摆发布目录 | 约 10~40 分钟 / 约 5GB |
-| 预编译包 | `--prebuilt` | 下载 GitHub Release 的官方包，校验 SHA-256 后解压安装 | 约 3 分钟 / 下载约 180MB |
+| 预编译包（**默认**） | 不加（或 `--prebuilt`） | 下载 GitHub Release 的官方包，校验 SHA-256 后解压安装 | 约 3 分钟 / 下载约 180MB |
+| 源码编译 | `--source` | 装 Rust → `git clone` → 在**你这台机器**上 `cargo build --release` → 摆发布目录 | 约 10~40 分钟 / 约 5GB |
 
-正式版 Release 都带预编译包，**机器慢或磁盘小就想快，加 `--prebuilt`**。想指定版本：
+正式版 Release 都带预编译包，**默认就是预编译（最快）**；机器配置高、想自己编译才加 `--source`。想指定版本：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --version v0.5.16

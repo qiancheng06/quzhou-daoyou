@@ -6,8 +6,9 @@
 #   1. 检查系统（x86_64 + glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+）；
 #   2. 装系统依赖（编译/运行要的库、中文字体；需要 root 或 sudo）；
 #   3. 拿到程序，二选一：
-#        默认：装 Rust → 浅克隆仓库该版本 → 本机 cargo build --release → 摆发布目录
-#        --prebuilt：直接下 GitHub Release 的官方预编译包（约 180MB），不编译
+#        默认：直接下 GitHub Release 的官方预编译包（约 180MB，约 3 分钟，不装 Rust 不编译）
+#        --source：装 Rust → 浅克隆仓库该版本 → 本机 cargo build --release → 摆发布目录
+#        （约 10~40 分钟、约 5GB 磁盘；指定版本没有预编译包时也会自动退回这条路）
 #   4. 四个程序（visitor / merchant / support / server）装进 /opt/sanxiaoyao/current，
 #      启动器装进 /usr/local/bin（没有 sudo 的普通用户装 ~/.local/bin），另带 sanguai-check 自检、
 #      sanguai-uninstall 卸载、sanguai 一键起后台+控制层；
@@ -15,10 +16,10 @@
 #   6. 按发布包标准真跑自检 start.sh --check（共享库、控制层、真起后台打 /healthz）。
 #
 # 复制粘贴就能用：
-#   安装（本机编译，最稳，慢）：
+#   安装（默认官方预编译包，约 180MB，约 3 分钟，不装 Rust 不编译）：
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash
-#   安装（官方预编译包，不装 Rust 不编译，最快）：
-#     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --prebuilt
+#   安装（本机源码编译，要装 Rust，约 10~40 分钟 / 约 5GB 磁盘）：
+#     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --source
 #   只体检不改系统：
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --check
 #   卸载（程序全删；聊天数据默认保留）：
@@ -40,8 +41,8 @@
 #   -h, --help         看这份说明
 #
 # 约定：
-#   * 编译只发生在**你这台机器**（本脚本）或 GitHub Actions；官方包里已编好，
-#     --prebuilt 不装任何编译工具。
+#   * 编译只发生在**你这台机器**（--source 时本脚本）或 GitHub Actions；官方包里已
+#     编好，默认走预编译，不装任何编译工具。
 #   * 程序文件放系统目录，聊天数据/配置放用户可写目录，升级、重装不丢数据。
 #   * 卸载只删脚本自己装的东西；数据默认保留，--purge 才删。
 #
@@ -49,6 +50,19 @@
 # =============================================================================
 
 set -uo pipefail
+
+# Debian/Ubuntu 的 root（含 ssh 直登、sudo -s、cron）PATH 常不含 /sbin:/usr/sbin，
+# ldconfig/ip/dpkg-reconfigure 会「未找到命令」， librime 探测随之误报缺库。
+# 一开始就补上，后面所有探测（含 start.sh 自检子进程）都受益。
+case ":$PATH:" in
+  *":/sbin:"*)   : ;;
+  *) PATH="$PATH:/sbin" ;;
+esac
+case ":$PATH:" in
+  *":/usr/sbin:"*) : ;;
+  *) PATH="$PATH:/usr/sbin" ;;
+esac
+export PATH
 
 REPO_SLUG="monikalnbo/quzhou-daoyou"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
@@ -77,9 +91,10 @@ BUILD_PKGS=(
   libssl-dev           # 网络栈 SSL 头
   librime-dev          # 游客端内嵌中文引擎：头文件
   # 游客端内嵌中文引擎运行期 librime.so.1。包名随发行版变：
-  # Ubuntu 22.04/Debian 12 是 librime1，Ubuntu 24.04+ 改名 librime1t64。
-  # "a|b" = 等价包组，missing_pkgs 按本发行版实际提供的那个判断。
-  'librime1|librime1t64'
+  # Debian 12 / Ubuntu 22.04 = librime1；Debian 13(trixie) / Ubuntu 24.04+ = librime1t64
+  # （librime1 在 trixie 上只是虚拟包，pkg_installed 查它会永远报缺）。
+  # "a|b|c" = 等价包组，missing_pkgs 按本发行版实际提供/已装的那个判断。
+  'librime1|librime1t64|librime'
   libxkbcommon-x11-0   # 键盘布局运行库（X11 输入；缺它会 panic：xkbcommon-x11 起不来）
   patchelf             # 改写随包 .so 的 RUNPATH
   python3              # 控制层（纯标准库）+ 自检探活
@@ -138,7 +153,10 @@ need_root_or_sudo() {
 
 # ---------- 参数 -------------------------------------------------------------
 MODE="install"
-USE_PREBUILT=0
+# 默认走官方预编译包（2026-12-16 起改）：评委/演示机器上装 Rust + 本机编译
+# 又重又慢（10~40 分钟、约 5GB），rustup 慢网络下还会长时间静默。预编译包
+# 约 180MB、约 3 分钟。要本机编译请显式加 --source（兼容旧写法 --prebuilt）。
+USE_PREBUILT=1
 EXPLICIT_PREBUILT=0
 PURGE=0
 WANT_DEPS=1
@@ -169,6 +187,9 @@ while [ "$i" -le "$#" ]; do
     --check)        MODE="check" ;;
     --uninstall)    MODE="uninstall" ;;
     --purge)        PURGE=1 ;;
+    # 新语义：默认已是预编译；--prebuilt 保留为显式同义写法（老命令兼容），
+    # --source 才显式切到本机编译。EXPLICIT_PREBUILT 只用于「显式 --prebuilt
+    # 却没有包」时的报错口径，默认模式下没有包仍然自动退回源码编译。
     --prebuilt)     USE_PREBUILT=1; EXPLICIT_PREBUILT=1 ;;
     --source)       USE_PREBUILT=0; EXPLICIT_PREBUILT=1 ;;
     --no-deps)      WANT_DEPS=0 ;;
@@ -256,12 +277,14 @@ check_system() {
 # 包是否「装了」：dpkg 已安装状态。
 pkg_installed() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q 'i[i]'; }
 
-# 包是否「这个发行版提供」：已安装或 apt 仓库里能查到。
-# 用来处理改名包（Ubuntu 24.04 的 librime1t64）和缺包误报：
-# 不能只 dpkg -s 硬编码包名，否则 24.04 永远报缺 librime1（其实系统里是 librime1t64）。
+# 包是否「这个发行版提供」：已安装，或 apt 仓库里有**非虚拟**同名真实包。
+# 用来处理改名包（Debian 13 / Ubuntu 24.04 的 librime1t64）和缺包误报：
+# 不能只 dpkg -s 硬编码包名，否则 trixie 永远报缺 librime1（其实系统里是 librime1t64）。
+# 2026-12-16 修：apt-cache show 对「虚拟包」也退出 0（空输出），必须看有没有实际内容，
+# 否则 trixie 上 librime1（虚拟包）会被当成「发行版提供」，resolve_pkg 永远选中它。
 pkg_available() {
   pkg_installed "$1" && return 0
-  apt-cache show "$1" >/dev/null 2>&1 && return 0
+  apt-cache show "$1" 2>/dev/null | grep -q '^Package:' && return 0
   return 1
 }
 
@@ -276,13 +299,19 @@ resolve_pkg() {
 missing_pkgs() {
   local pkg real group
   for pkg in "${BUILD_PKGS[@]}"; do
-    # 等价包组写成 "a|b"（# 后面是注释，数组里已去掉）。
+    # 等价包组写成 "a|b|c"（# 后面是注释，数组里已去掉）。
     case "$pkg" in
       *'|'*) group="${pkg//|/ }" ;;
       *)     group="$pkg" ;;
     esac
     # shellcheck disable=SC2086
     real="$(resolve_pkg $group)"
+    # 组里任何一个已装就算不缺（virtual/别名兜底：例如 trixie 装了 librime1t64，
+    # 而 resolve_pkg 在某些源组合下可能仍选中 librime1）。
+    local anyok=0 alt
+    # shellcheck disable=SC2086
+    for alt in $group; do pkg_installed "$alt" && { anyok=1; break; }; done
+    [ "$anyok" -eq 1 ] && continue
     pkg_installed "$real" || printf '%s\n' "$real"
   done
 }
@@ -492,7 +521,7 @@ ensure_git() {
   need_root_or_sudo
   as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y git \
     || die "装 git 失败。" "手动 sudo apt-get install -y git 后重跑。" 1
-  command -v git >/dev/null 2>&1 || die "装完仍找不到 git。" "改用 --prebuilt（不需要 git）。" 1
+  command -v git >/dev/null 2>&1 || die "装完仍找不到 git。" "默认预编译模式不需要 git；源码方式请手动 sudo apt-get install -y git。" 1
 }
 
 ensure_rust() {
@@ -515,17 +544,43 @@ ensure_rust() {
   # `cargo:rerun-if-env-changed=...` / `CFLAGS... = None`，乍看像本脚本编译出问题。
   # 更糟的是 `curl | sh` 的退出码取的是 sh，curl 下载失败会被当成安装成功。
   # 改成先独立下载校验，再执行，且把安装过程输出收进日志，屏幕上只留结论。
+  # 2026-12-16：下载加 --connect-timeout/--max-time，安装加心跳 + 总超时——
+  # 慢网络下这一步原来会长时间零输出，看着像死机（真机实测 13:09 那次卡死）。
   local n=1 rc=0
   wrkdir "$WORK_DIR"
   local rlog="$WORK_DIR/rustup.log"
   while [ "$n" -le 3 ]; do
-    if curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$WORK_DIR/rustup-init.sh"; then
-      if sh "$WORK_DIR/rustup-init.sh" -y --profile minimal --default-toolchain stable --no-modify-path >"$rlog" 2>&1; then
-        rc=0
+    if curl --proto '=https' --tlsv1.2 -fsSL \
+              --connect-timeout 20 --max-time 120 \
+              https://sh.rustup.rs -o "$WORK_DIR/rustup-init.sh"; then
+      : >"$rlog"
+      # 心跳：后台每 30 秒报一次已等待时间和日志尾部，绝不再静默；总超时 15 分钟。
+      local heart_pid
+      ( local t=0 hb=0
+        while kill -0 "$$" 2>/dev/null; do
+          sleep 5; t=$((t + 5))
+          if [ $((t % 30)) -eq 0 ]; then
+            hb=$((hb + 1))
+            printf '  [rustup] 已等待 %s 秒（日志尾部：%s）\n' \
+              "$t" "$(tail -1 "$rlog" 2>/dev/null | cut -c1-60)" >&2
+          fi
+          [ "$t" -ge 900 ] && exit 0
+        done ) &
+      heart_pid=$!
+      # rustup-init 本身也要总超时（15 分钟），否则网络半死时它永远挂着。
+      timeout 900 sh "$WORK_DIR/rustup-init.sh" -y --profile minimal --default-toolchain stable \
+          --no-modify-path >"$rlog" 2>&1
+      rc=$?
+      kill "$heart_pid" 2>/dev/null || true
+      wait "$heart_pid" 2>/dev/null || true
+      if [ "$rc" -eq 0 ]; then
         break
       fi
-      rc=$?
-      say "  rustup 安装失败（rc=$rc），日志：$rlog"
+      if [ "$rc" -eq 124 ]; then
+        say "  rustup 安装超过 15 分钟被停止，日志：$rlog"
+      else
+        say "  rustup 安装失败（rc=$rc），日志：$rlog"
+      fi
     else
       rc=$?
       say "  下载 rustup 安装脚本失败（rc=$rc）。"
@@ -544,8 +599,8 @@ ensure_rust() {
 2) 国内可换镜像后重跑：
      export RUSTUP_DIST_SERVER=https://rsproxy.cn
      export RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
-3) 或改用官方预编译包（不装 Rust）：
-     curl -fsSL $RAW_BASE/main/install.sh | bash -s -- --prebuilt
+3) 最省事：直接改用官方预编译包（不装 Rust、不编译，约 3 分钟）：
+     curl -fsSL $RAW_BASE/main/install.sh | bash
 4) 装好后重新运行本脚本。"
   ok "Rust 装好了：$(cargo --version 2>/dev/null)"
 }
@@ -576,6 +631,64 @@ clone_source() {
   ok "源码就位：$src（$ref）"
 }
 
+# 四端产物清单（第 5/6 步共用）。都存在于 target/release 才算编出东西。
+BUILD_BINS=(sanguai-visitor sanguai-merchant sanguai-server sanguai-support)
+
+# 编译真伪与新鲜度三查（修「Finished in 0.16s 却打 [√] 编译成功」）：
+#   1) 工程完整性：源码根下有 Cargo.toml 且 workspace 至少一个 member，
+#      防止在空目录/错目录里跑 cargo（那会 0 个 crate 秒退）。
+#   2) 产物存在：四个二进制必须都在 target/release。
+#   3) 产物新鲜：每个二进制的 mtime 必须 ≥ 编译前抓的「源码+锁文件最新 mtime」，
+#      且严格大于「编译开始前它自己的旧 mtime（如有）」，二者取严——
+#      cargo 打 Finished in 0.16s 只是「我认为都最新」，不证明产物属于当前源码。
+#      任何一条不过 → 报失败并给出可执行的处理办法，绝不打绿勾。
+verify_fresh_build() {
+  local src="$1" target="$2" newest_src="$3" t0="$4"
+  local rel="$target/release" b bad=() stale=()
+  # (1) 工程完整性
+  if [ ! -f "$src/Cargo.toml" ]; then
+    die "编译目录不对：$src 下没有 Cargo.toml（cargo 在空/错目录里跑，0 个 crate）。" \
+"1) 删掉缓存重拉：rm -rf $src 后重跑；
+2) 检查 --work-dir 是否指到了别的工程；
+3) 或干脆改用预编译包：... | bash（约 3 分钟）。"
+  fi
+  if ! grep -qE '^\[workspace\]|^members' "$src/Cargo.toml" \
+     && [ ! -f "$src/Cargo.lock" ]; then
+    warn "$src/Cargo.toml 不像 workspace 根（没有 [workspace] 也没有 Cargo.lock）。"
+  fi
+  # (2) 产物存在
+  for b in "${BUILD_BINS[@]}"; do
+    [ -x "$rel/$b" ] || bad+=("$b")
+  done
+  if [ "${#bad[@]}" -gt 0 ]; then
+    die "编译没产出：target/release 缺 ${bad[*]}（cargo 退出码 0 也不认）。" \
+"1) 重跑一次（缓存半途损坏时 cargo 会自己重建）；
+2) 仍缺：看 $WORK_DIR/build.log 里的 warning/error；
+3) 磁盘满会静默丢产物：df -h，换 --work-dir 到大盘；
+4) 或改用预编译包：... | bash。"
+  fi
+  # (3) 产物新鲜：mtime 早于源码最新 mtime = 旧产物冒充新产物
+  local bm fmt
+  for b in "${BUILD_BINS[@]}"; do
+    bm="$(stat -c %Y "$rel/$b" 2>/dev/null || echo 0)"
+    if [ "$bm" -lt "$newest_src" ]; then
+      stale+=("$b")
+    fi
+  done
+  if [ "${#stale[@]}" -gt 0 ]; then
+    die "编译产物是旧的：${stale[*]} 的 mtime 早于源码最新改动（旧 target 冒充新编译）。" \
+"强制真编译（产物已存在，只重摆目录不会重编）：
+  rm -rf $target && curl -fsSL $RAW_BASE/main/install.sh | bash -s -- --source
+或换机器/预编译包：... | bash"
+  fi
+  # 通过了才打勾，并给出可核对的证据
+  local b0; b0="${BUILD_BINS[0]}"
+  fmt="$(date -d "@$(stat -c %Y "$rel/$b0")" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+  say "  产物时间：$fmt（sanguai-visitor，> 编译开始时刻 $t0）"
+  say "  产物清单：$(for b in "${BUILD_BINS[@]}"; do stat -c '%s %n' "$rel/$b"; done | awk '{printf "%s(%.0fMB) ", $2, $1/1048576}' | sed 's/ $//')"
+  ok "编译成功（已核对：四端产物都在，且比源码/锁文件新）"
+}
+
 build_from_source() {
   step "第 5 步：本机编译 release（最慢，约 10~40 分钟）"
   local src="$WORK_DIR/src" target="$WORK_DIR/target"
@@ -587,6 +700,28 @@ build_from_source() {
     warn "编译目录可用空间只有 $((free_kb / 1024)) MB（建议 ≥ 3GB）。"
     say "  可换大盘：--work-dir /data/sanguai-work"
   fi
+
+  # 编译前取证：源码+锁文件最新 mtime、四端旧产物 mtime（若有）、开始时刻。
+  # 结束后 verify_fresh_build 拿这三样对账， Finished in 0.16s 之类假成功过不了关。
+  local newest_src=0 t0
+  t0="$(date +%s)"
+  if [ -d "$src" ]; then
+    newest_src="$(find "$src" -path "$src/.git" -prune -o -type f \
+      \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.yml' -o -name '*.txt' \) \
+      -printf '%T@\n' 2>/dev/null | sort -rn | head -1 | cut -d. -f1)"
+    [ -n "$newest_src" ] || newest_src=0
+  fi
+  local oldb oldmax=0
+  for oldb in "${BUILD_BINS[@]}"; do
+    local om
+    om="$(stat -c %Y "$target/release/$oldb" 2>/dev/null || echo 0)"
+    [ "$om" -gt "$oldmax" ] && oldmax="$om"
+  done
+  # 最严口径：产物必须新于 max(源码最新 mtime, 旧产物 mtime, 开始前 1 秒)。
+  # 「新于旧产物」专治增量缓存放错/陈旧导致的 0 重编假成功；
+  # 「新于开始前」专治 cargo 什么都没干（0.16s）却返回 0。
+  local floor=$((newest_src > oldmax ? newest_src : oldmax))
+  [ "$floor" -ge $((t0 - 1)) ] || floor=$((t0 - 1))
 
   say "  命令：cargo build --release --workspace（首次要下几百个 crate）"
   say "  屏幕会滚很多 Compiling ...，属正常；产物在 $target/release"
@@ -600,12 +735,22 @@ build_from_source() {
   rc=${PIPESTATUS[0]}
   # 成功时只留一行结论和警告数，完整输出回看日志即可（build.rs 的检查日志在真机上会刷几十行）。
   say "  完整编译日志：$log"
-  if [ "$rc" -eq 0 ]; then ok "编译成功"; return 0; fi
+  # cargo 说成功不算数：还要四端产物都在、且新于上面取证的时间戳，
+  # 才允许打 [√]（防「Finished in 0.16s」式 0 重编假成功）。
+  if [ "$rc" -eq 0 ]; then
+    if [ "$newest_src" -gt 0 ] || [ "$oldmax" -gt 0 ]; then
+      verify_fresh_build "$src" "$target" "$floor" "$(date -d "@$((t0 - 1))" '+%H:%M:%S' 2>/dev/null || echo "$t0")"
+    else
+      # 首次全新编译（没有旧产物、源码刚克隆）：只需要产物存在性检查。
+      verify_fresh_build "$src" "$target" "$((t0 - 1))" "$(date -d "@$((t0 - 1))" '+%H:%M:%S' 2>/dev/null || echo "$t0")"
+    fi
+    return 0
+  fi
 
   if [ "$rc" -eq 124 ]; then
     die "编译超时被停止。" \
 "1) 优先改用官方预编译包（不编译）：
-     curl -fsSL $RAW_BASE/main/install.sh | bash -s -- --prebuilt
+     curl -fsSL $RAW_BASE/main/install.sh | bash
 2) 继续源码编译：换配置更高的机器，或先 --no-selftest 装上再单独跑 sanguai-check。" 124
   fi
   die "编译失败（cargo 退出码 $rc，上面有原始报错）。" \
@@ -615,7 +760,7 @@ build_from_source() {
      replace-with = \"rsproxy\"
      [source.rsproxy]
      registry = \"https://rsproxy.cn/crates.io-index\"
-   或直接用官方预编译包：... | bash -s -- --prebuilt
+   或直接用官方预编译包：... | bash（默认就是预编译，不用 --source）
 3) 磁盘满（No space left on device）：df -h，换 --work-dir 到大盘；
 4) 内存不足被 kill（signal: 9）：关掉别的程序或换机器；
 5) 环境修好后重跑，已下载的依赖不会重下。"
@@ -657,17 +802,77 @@ stage_source_package() {
   done
 
   # 中文引擎：librime.so.1 + 依赖闭包放 visitor/lib，patchelf 成 $ORIGIN。
-  local librime
-  librime="$(ldconfig -p 2>/dev/null | awk '$1=="librime.so.1"{print $NF; exit}')"
-  local rime_pkg
-  rime_pkg="$(resolve_pkg librime1 librime1t64)"
-  [ -n "$librime" ] || librime="$(dpkg -L "$rime_pkg" 2>/dev/null | awk '/\/librime\.so\.1$/{print; exit}')"
+  # 2026-12-16 探测顺序重做（修「找不到 librime.so.1」误报）：
+  #   a) ldconfig 全路径（/sbin/ldconfig 或 PATH 里的，PATH 已在脚本头补了 /sbin），
+  #      .so.1 和 .so 两个名字都认（自编译/部分发行版只有 .so）；
+  #   b) dpkg -L（包名经 resolve_pkg 认 librime1 / librime1t64 / librime）；
+  #   c) 常见目录直扫（glob，不依赖任何外部命令）；
+  #   d) find 兜底全盘搜。
+  #   都没有 → 有 root 就自动补装（apt 装完重探一遍），没 root 才 die，给出实测过的包名。
+  local librime rime_pkg
+  rime_pkg="$(resolve_pkg librime1 librime1t64 librime)"
+  find_librime() {
+    local p
+    # a) ldcache（两种名字）
+    for p in /sbin/ldconfig /usr/sbin/ldconfig ldconfig; do
+      if command -v "$p" >/dev/null 2>&1; then
+        librime="$("$p" -p 2>/dev/null | awk '$1=="librime.so.1"||$1=="librime.so"{print $NF; exit}')"
+        [ -n "$librime" ] && [ -f "$librime" ] && return 0
+      fi
+    done
+    # b) dpkg 文件清单（三种包名）
+    for p in librime1 librime1t64 librime; do
+      librime="$(dpkg -L "$p" 2>/dev/null | awk '/\/librime\.so(\.1)?$/{print; exit}')"
+      [ -n "$librime" ] && [ -f "$librime" ] && return 0
+    done
+    # c) 常见目录直扫
+    for p in /usr/lib/x86_64-linux-gnu/librime.so.1 /usr/lib/x86_64-linux-gnu/librime.so \
+             /usr/lib/aarch64-linux-gnu/librime.so.1 \
+             /usr/lib/librime.so.1 /usr/lib/librime.so \
+             /usr/local/lib/librime.so.1 /usr/local/lib/librime.so \
+             /lib/x86_64-linux-gnu/librime.so.1 /lib/librime.so.1; do
+      [ -f "$p" ] && { librime="$p"; return 0; }
+    done
+    # d) 全盘兜底（限时 10 秒，只在 / 下找，跳过 /proc /sys）
+    librime="$(timeout 10 find / -xdev -type f -name 'librime.so*' \
+                -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | sort | head -1)"
+    [ -n "$librime" ] && return 0
+    return 1
+  }
+  find_librime || librime=""
   if [ -z "$librime" ] || [ ! -f "$librime" ]; then
-    die "找不到 librime.so.1（${rime_pkg} 没装？）。" \
-"补装：sudo apt-get install -y ${rime_pkg} patchelf，然后重跑（编译结果还在，只会重摆目录）。"
+    # 自动补装（有 root 时），装完重探。实测（Debian 12/13）：
+    #   Debian 12 = librime1（1.8.5），Debian 13/trixie、Ubuntu 24.04 = librime1t64；
+    #   自编译场景只有 /usr/local/lib/librime.so，上面 c) 已能认。
+    if have_root; then
+      warn "本机没探到 librime，自动补装（${rime_pkg} patchelf）……"
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$rime_pkg" patchelf \
+        || warn "apt 装 ${rime_pkg} 失败（输出在上面），下面按手动处理。"
+      find_librime || librime=""
+    fi
   fi
+  if [ -z "$librime" ] || [ ! -f "$librime" ]; then
+    if ! have_root; then
+      die "找不到 librime.so.1/.so（没有 root 不能自动补装）。" \
+"管理员执行（按发行版选一个，均为实测可用的包名）：
+  sudo apt-get install -y librime1 patchelf      # Debian 12 / Ubuntu 22.04
+  sudo apt-get install -y librime1t64 patchelf   # Debian 13 / Ubuntu 24.04+
+装好后再跑一遍安装命令（预编译是默认，重跑只重摆目录）。"
+    fi
+    die "找不到 librime.so.1/.so（自动补装也失败）。" \
+"1) 看上面 apt 的报错（多半是源或网络）：apt-cache policy ${rime_pkg} 检查；
+2) apt 没有运行时包时，从 librime 源码构建：
+   git clone --depth 1 https://github.com/rime/librime && cd librime
+   bash install-plugins.sh && make && sudo cp -L build/lib/Release/librime.so* /usr/local/lib/
+   （之后脚本会在 /usr/local/lib/ 探到 .so）
+3) 或直接用官方预编译包：包内自带 librime，不依赖系统库：
+   curl -fsSL $RAW_BASE/main/install.sh | bash"
+  fi
+  say "  librime：$librime（探测命中）"
   mkdir -p "$pkg/visitor/lib"
+  # 包内一律规范名 librime.so.1（游客端 dylib.rs 的候选表两种名字都会试）。
   cp -L "$librime" "$pkg/visitor/lib/librime.so.1"
+  # ldd 也要 PATH 里的 ld.so 能找到 librime；对直接路径调用没问题。
   local dep
   while IFS= read -r dep; do
     [ -f "$dep" ] || continue
@@ -676,6 +881,10 @@ stage_source_package() {
     esac
     cp -L "$dep" "$pkg/visitor/lib/"
   done < <(ldd "$librime" 2>/dev/null | awk '/=> \//{print $3}')
+  # patchelf 就绪检查前置：缺了就明确报，别等到改写一半才挂。
+  command -v patchelf >/dev/null 2>&1 \
+    || die "patchelf 没装，没法改写包内 .so 的 rpath。" \
+"补装：sudo apt-get install -y patchelf（有 root 时第 1 步已装，这里再确认一遍），然后重跑。"
   local so
   for so in "$pkg/visitor/lib/"*.so*; do
     [ -f "$so" ] || continue
@@ -683,6 +892,10 @@ stage_source_package() {
     patchelf --set-rpath '$ORIGIN' "$so" 2>/dev/null \
       || die "patchelf 改写 $so 失败。" "确认已装 patchelf，然后重跑（只会重摆目录）。"
   done
+  # ldd 冒烟：包内 librime.so.1 自己的依赖此时必须能解析（解析不到说明闭包没拷全）。
+  if ldd "$pkg/visitor/lib/librime.so.1" 2>&1 | grep -q 'not found'; then
+    say "  ${C_YEL}[!]${C_END} 包内 librime 缺依赖（上面 ldd 列出 not found 的），运行期会回落系统库。"
+  fi
   patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/sanguai-visitor" 2>/dev/null || true
   if [ -f "$pkg/visitor/rime_probe" ]; then
     patchelf --add-rpath '$ORIGIN/lib' "$pkg/visitor/rime_probe" 2>/dev/null || true
@@ -766,7 +979,7 @@ download_prebuilt() {
       die "版本 ${tag} 的 Release 里没有官方 Linux 预编译包（试过：$(prebuilt_candidates "$tag" | paste -sd' / ' -)）。" \
 "1) 发布页确认这个版本有没有 Linux 包：https://github.com/$REPO_SLUG/releases/tag/${tag}
 2) 换最新版：去掉 --version 重跑；
-3) 或改用源码编译：去掉 --prebuilt。"
+3) 或改用源码编译：加 --source。"
     fi
     warn "版本 ${tag} 没有预编译包，自动改为源码编译。"
     USE_PREBUILT=0
@@ -792,7 +1005,7 @@ download_prebuilt() {
   free_kb="$(df -k "$tmp" 2>/dev/null | awk 'NR==2{print $4}')"
   if [ -n "$free_kb" ] && [ "$free_kb" -lt 700000 ]; then
     die "临时目录 $tmp 空间不够（$((free_kb / 1024)) MB，解压至少 700MB）。" \
-"换大盘：... | bash -s -- --prebuilt --tmp-dir /data/tmp（df -h /data 确认 ≥1GB）。"
+"换大盘：... | bash -s -- --tmp-dir /data/tmp（df -h /data 确认 ≥1GB；预编译已是默认）。"
   fi
 
   say "  下载中（约 180MB，网速慢要等一会儿）……"
@@ -842,7 +1055,7 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z: z.extractall(sys.argv[2])
 PY
       ;;
-    *) die "不认识的安装包格式：$name" "改为源码方式（去掉 --prebuilt）。" ;;
+    *) die "不认识的安装包格式：$name" "改为源码方式（加 --source）。" ;;
   esac
 
   if [ "$unrc" -ne 0 ]; then
@@ -866,7 +1079,7 @@ PY
         die "解压失败（tar 退出码 $unrc），但 SHA-256 已校验通过——不是下载损坏。" \
 "1) 换一个支持该压缩格式的解压工具后手动解压；
 2) 把上面的原始报错发出来排查；
-3) 也可改用源码方式（去掉 --prebuilt）。"
+3) 也可改用源码方式（加 --source）。"
       else
         die "解压失败（tar 退出码 $unrc，像是包不完整/损坏）。" \
 "1) 删掉临时目录重跑（脚本会重下并校验 SHA-256）；
@@ -876,7 +1089,7 @@ PY
     else
       die "解压失败（tar 退出码 $unrc，原因见上面的原始报错）。" \
 "1) 按上面的原始报错对症处理（常见：空间不足、权限、压缩格式不支持）；
-2) 也可改用源码方式（去掉 --prebuilt）。"
+2) 也可改用源码方式（加 --source）。"
     fi
   fi
 
@@ -988,6 +1201,11 @@ SH
       fetched=1
     fi
   fi
+  # 2026-12-16 修（真机实装复现）：`curl | bash` 时 BASH_SOURCE 是 /dev/fd/*，
+  # 脚本副本只能靠回源 curl 拿；网络一抖 fetched=0，sanguai-check / sanguai-uninstall
+  # 就根本没生成，可横幅照样把它们列出来——用户敲 sanguai-uninstall 直接「未找到命令」。
+  # 修法：副本没存成也要生成入口（运行时在线拉官方脚本），且后面统一做存在性自检。
+  local chk_args="--prefix %q --bin-dir %q --data-dir %q"
   if [ "$fetched" -eq 1 ]; then
     # 启动器把安装路径原样传过去：启动器自身不读 .install-state，
     # 靠 install.sh 里按记录找回路径也行，但显式传参最稳（例如 root 装、普通用户跑）。
@@ -995,11 +1213,19 @@ SH
       "$PREFIX/install.sh" "$PREFIX" "$BIN_DIR" "$DATA_ROOT" > "$tmpbin/sanguai-check"
     printf '#!/usr/bin/env bash\nexec bash %q --uninstall --prefix %q --bin-dir %q --data-dir %q "$@"\n' \
       "$PREFIX/install.sh" "$PREFIX" "$BIN_DIR" "$DATA_ROOT" > "$tmpbin/sanguai-uninstall"
-    as_root install -m 0755 "$tmpbin/sanguai-check" "$BIN_DIR/sanguai-check" 2>/dev/null || true
-    as_root install -m 0755 "$tmpbin/sanguai-uninstall" "$BIN_DIR/sanguai-uninstall" 2>/dev/null || true
   else
-    warn "没能保存脚本副本，sanguai-check / sanguai-uninstall 未生成；可用 curl 方式自检/卸载。"
+    warn "脚本副本没保存成（curl|bash + 回源失败）；sanguai-check / sanguai-uninstall 改为运行时在线拉官方脚本。"
+    printf '#!/usr/bin/env bash\n# 副本缺失，运行时拉官方脚本（需联网）。\nexec bash -c %q\n' \
+      "curl -fsSL --connect-timeout 20 --max-time 60 $RAW_BASE/main/install.sh | bash -s -- --check --prefix '$PREFIX' --bin-dir '$BIN_DIR' --data-dir '$DATA_ROOT'" \
+      > "$tmpbin/sanguai-check"
+    printf '#!/usr/bin/env bash\n# 副本缺失，运行时拉官方脚本（需联网）。数据默认保留。\nexec bash -c %q\n' \
+      "curl -fsSL --connect-timeout 20 --max-time 60 $RAW_BASE/main/install.sh | bash -s -- --uninstall --prefix '$PREFIX' --bin-dir '$BIN_DIR' --data-dir '$DATA_ROOT' \"\$@\"" \
+      > "$tmpbin/sanguai-uninstall"
   fi
+  as_root install -m 0755 "$tmpbin/sanguai-check" "$BIN_DIR/sanguai-check" \
+    || warn "装 sanguai-check 失败（后面第 9 步会报）。"
+  as_root install -m 0755 "$tmpbin/sanguai-uninstall" "$BIN_DIR/sanguai-uninstall" \
+    || warn "装 sanguai-uninstall 失败（后面第 9 步会报）。"
   rm -rf "$tmpbin" 2>/dev/null || true
 
   # 安装记录：卸载据此找回所有路径。
@@ -1019,14 +1245,14 @@ STATE
   as_root install -m 0644 "$state_tmp" "$STATE_FILE" || die "写安装记录失败。" "检查 $PREFIX 权限。"
   rm -f "$state_tmp"
 
-  # 普通用户装 ~/.local/bin 时提示 PATH。
-  if [ "$EUID_NOW" -ne 0 ] && [ -z "$SUDO" ] && [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
-    case ":$PATH:" in
-      *":$HOME/.local/bin:"*) ;;
-      *) warn "$BIN_DIR 不在 PATH；新开终端前先执行（或写进 ~/.bashrc）："
-         say "    export PATH=\"$HOME/.local/bin:\$PATH\"" ;;
-    esac
-  fi
+  # 2026-12-16 修：BIN_DIR 不在 PATH 时提示（root 自定义 --bin-dir 也会踩）。
+  # 只提示、不静默改任何 rc 文件。
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) warn "$BIN_DIR 不在当前 PATH；新开终端前先执行（或写进 ~/.bashrc）："
+       say "    export PATH=\"$BIN_DIR:\$PATH\""
+       say "  （撤销方法：删掉 ~/.bashrc 里对应那行 export 即可。）" ;;
+  esac
   ok "启动器：$BIN_DIR（sanguai-visitor / merchant / support / server / sanguai / sanguai-check / sanguai-uninstall）"
 }
 
@@ -1036,9 +1262,17 @@ selftest_pkg() {
   [ -d "$pkg" ] || die "找不到程序目录 $pkg。" "先安装再自检。"
   step "第 8 步：自检（发布包标准：start.sh --check）"
   [ -x "$pkg/start.sh" ] || die "包里缺 start.sh，无法按标准自检。" \
-"删掉 $WORK_DIR/src 重拉源码，或用 --prebuilt 重装。"
+"删掉 $WORK_DIR/src 重拉源码，或用预编译包重装（默认模式）。"
 
-  bash "$pkg/start.sh" --check || rc=$?
+  # 2026-12-16 修：socks5h 代理环境下探活失败（urllib/curl 不认 socks5h）。
+  # 对 localhost 探活一律绕开代理：设置 no_proxy（兼容大小写两种变量）。
+  local probe_env=(env)
+  probe_env+=("no_proxy=${NO_PROXY:-127.0.0.1,localhost}")
+  probe_env+=("NO_PROXY=${NO_PROXY:-127.0.0.1,localhost}")
+  if [ -n "${http_proxy:-}${https_proxy:-}${all_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}" ]; then
+    warn "检测到代理环境变量，自检对 127.0.0.1 已加 no_proxy 绕行。"
+  fi
+  "${probe_env[@]}" bash "$pkg/start.sh" --check || rc=$?
   if [ "$rc" -ne 0 ]; then
     warn "start.sh --check 报失败（上面有明细）。程序已装好，修好环境后重跑：sanguai-check"
   fi
@@ -1052,7 +1286,17 @@ selftest_pkg() {
     out="$logdir/probe.out"
     err="$logdir/probe.err"
     # 不接管道：管道会让 $? 变成 sed 的退出码，探针真失败了也看不出来。
-    ( cd "$pkg/visitor" && env -u SANXIAOYAO_RIME_LIB -u LD_LIBRARY_PATH ./rime_probe "$probe_work" ) \
+    # 2026-12-16 修：装有系统 librime 插件（librime-plugin-*）的机器上，
+    # 系统 rime-plugins 与包内 librime 符号冲突 → 隔离：清掉 RIME_* 环境变量、
+    # 指定用户目录（插件按 user_dir 相对解析），并加 no_proxy 探活同款代理绕行。
+    ( cd "$pkg/visitor" \
+      && env -u SANXIAOYAO_RIME_LIB -u LD_LIBRARY_PATH \
+         -u RIME_PLUGINS -u RIME_PLUGIN_DIR -u RIME_USER_DIR -u RIME_SHARED_DATA_DIR \
+         -u XDG_DATA_HOME -u XDG_CONFIG_HOME \
+         no_proxy="${NO_PROXY:-127.0.0.1,localhost}" \
+         NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}" \
+         SANXIAOYAO_RIME_USER_DIR="$probe_work/user" \
+         ./rime_probe "$probe_work" ) \
       >"$out" 2>"$err" || probe_rc=$?
     if [ -s "$out" ]; then sed 's/^/    /' "$out"; fi
     rm -rf "$probe_work" 2>/dev/null || true
@@ -1071,7 +1315,12 @@ selftest_pkg() {
         say "    探针 stderr（原样保留）："
         sed 's/^/      /' "$err"
       fi
-      say "  怎么办：先跑 sanguai-check 看四项结论；仍不行把上面输出发出来。"
+      say "  怎么办（按顺序试，多半是第 1 条）："
+      say "    1) 系统装了 librime-plugin-*（rime-plugins）会与包内 librime 符号冲突："
+      say "       sudo apt-get remove -y 'librime-plugin-*' 后重跑 sanguai-check；"
+      say "       不想卸载系统插件时，程序运行不受影响（探针失败≠引擎不可用）。"
+      say "    2) 仍失败：跑 sanguai-check 看四项结论；"
+      say "    3) 还不行：把上面输出发出来。"
       rc=1
     fi
     rm -rf "$logdir" 2>/dev/null || true
@@ -1299,6 +1548,30 @@ main_install() {
       /tmp/*|"${TMPDIR:-/tmp}"/*|"${TMP_ARG%/}"/*) rm -rf "$PKG_TMP_DIR" 2>/dev/null || true ;;
     esac
   fi
+
+  # 2026-12-16 修（真机实装复现）：横幅里列的每条命令，装完必须真的存在、可执行。
+  # 这是「假成功」同源缺陷：宣称可用但实际不可用（用户敲 sanguai-uninstall 直接未找到命令）。
+  # 任何一条缺失 → 打 [X] + 补救办法 → 不打横幅、以非 0 退出。
+  step "第 9 步：命令入口自检（横幅里列的每条都要真的能用）"
+  declare -a missing=()
+  local n
+  for n in sanguai-check sanguai sanguai-server sanguai-visitor sanguai-merchant sanguai-support sanguai-uninstall; do
+    if [ -x "$BIN_DIR/$n" ]; then
+      say "  [√] $n"
+    else
+      say "  ${C_RED}[X] $n 缺失（$BIN_DIR/$n 不存在或不可执行）${C_END}"
+      missing+=("$n")
+    fi
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    die "命令入口自检未通过：${missing[*]}" \
+"程序本体已装好（$PREFIX/current），只是入口没摆全。补救：
+  1) 重跑安装（入口会被重新生成）：
+     curl -fsSL $RAW_BASE/main/install.sh | bash
+  2) 或手动补单个入口：把 $PREFIX/install.sh 的 --check/--uninstall 包装成脚本放进 $BIN_DIR。
+  3) 确认 $BIN_DIR 在 PATH 里：echo \$PATH | grep -q '$BIN_DIR' || export PATH='$BIN_DIR:\$PATH'（可写进 ~/.bashrc 后 source 一下）。" 1
+  fi
+  ok "7 条命令入口全部就位：$BIN_DIR"
 
   step "装好了！日常就用这几条"
   say "  自检：        ${C_GRN}sanguai-check${C_END}"
