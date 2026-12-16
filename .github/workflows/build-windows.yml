@@ -1785,7 +1785,7 @@ jobs:
       # 「随时能编出」的持续验证），但不再产出 Release 资产。要恢复发布，把本 step 与
       # 「Publish GitHub Release」的 if 从 never 改回 tag 触发即可。
       - name: Package release zip (disabled 2026-12-16)
-        if: never()
+        if: ${{ false }}  # 2026-12-16 起停用（原 tag 触发）
         shell: pwsh
         env:
           # gh 不认默认的 GITHUB_TOKEN 变量名，必须显式给 GH_TOKEN。
@@ -1841,7 +1841,7 @@ jobs:
       # 2026-12-16 起 A 版不再向 Release 发资产（Windows 只发 B 版，见 build-windows-b.yml）。
       # 保留此 step 结构便于恢复：if 从 never() 改回 tag 触发即可重新发布。
       - name: Publish GitHub Release (disabled 2026-12-16)
-        if: never()
+        if: ${{ false }}  # 2026-12-16 起停用（原 tag 触发）
         uses: softprops/action-gh-release@v2
         with:
           files: SanXiaoYao-Windows-A-embedded-ime-${{ github.ref_name }}.zip
