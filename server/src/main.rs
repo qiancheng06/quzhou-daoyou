@@ -26,7 +26,7 @@ use sanguai_infrastructure::support::{
 };
 use sanguai_infrastructure::telemetry;
 use sanguai_infrastructure::telemetry::event::*;
-use sanguai_infrastructure::{applog, data_path};
+use sanguai_infrastructure::{applog, BUILD_VERSION, data_path};
 use sanguai_ui as kit;
 use std::sync::Arc;
 
@@ -77,21 +77,41 @@ fn build_stores(
     (
         // P0-8：不再用代码里写死的演示口令播种生产库。
         // 有 SANXIAOYAO_SUPPORT_PASSWORD 环境变量就用它（≥6 字符）；
-        // 否则随机生成 6 字节一次性口令并打印到日志，仅供首次登录。
+        // 否则随机生成 6 字节一次性口令。
+        // P1（v0.6.1）：口令只**真的首开播种**（open_db_seeded 返回 Some）才提示，
+        // 且提示升级为醒目的控制台横幅（不再是埋在日志流里的一行）。
         {
             let (accounts, one_time_pwd) = demo_seed_accounts();
-            if let Some(pwd) = one_time_pwd {
-                applog::info(
-                    "启动",
-                    format!("首次启动客服账号：kefu / {pwd}（一次性随机口令，请登录后修改）"),
-                );
+            let (store, seeded) = SupportStore::open_db_seeded(db.clone(), accounts);
+            // 环境变量口径（CI / 部署脚本自己掌握口令）不需要横幅；
+            // 只有「真的首开播种 + 随机口令」才打。
+            if let (Some(_), Some(pwd)) = (seeded, one_time_pwd) {
+                print_kefu_banner(&pwd);
             }
-            Arc::new(SupportStore::open_db(db.clone(), accounts))
+            Arc::new(store)
         },
         Arc::new(BillingStore::open_db(db.clone())),
         Arc::new(MerchantStore::open_db(db.clone())),
         Arc::new(HandoffQueue::open_db(db)),
     )
+}
+
+/// P1（v0.6.1）：首开一次性客服口令的**醒目控制台横幅**——分隔线 + 大写提示块，
+// 保证在终端里一眼能看到，不再是被刷走的普通日志行。口令不进日志文件（横幅走
+/// println!，只出现在控制台；applog 里不记口令本体）。
+fn print_kefu_banner(pwd: &str) {
+    let line = "=".repeat(62);
+    println!();
+    println!("{line}");
+    println!("  首次启动：客服登录信息（仅本次显示，请抄走保存）");
+    println!();
+    println!("      客服账号 : kefu");
+    println!("      客服口令 : {pwd}");
+    println!();
+    println!("  登录处：客服端（support）登录页；或后台总览页可见账号与重置口令。");
+    println!("  忘了口令可在后台「总览」页点「重置客服口令」重新生成。");
+    println!("{line}");
+    println!();
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -101,19 +121,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::env::set_var("SANXIAOYAO_DISABLE_LOG_FORWARD", "1");
     // 日志自检（CI 用）：只落文件，不开窗口。
     if std::env::var("SANXIAOYAO_LOG_SELFTEST").as_deref() == Ok("1") {
-        applog::init("server", env!("CARGO_PKG_VERSION"));
-        applog::log_startup("server", env!("CARGO_PKG_VERSION"));
+        applog::init("server", BUILD_VERSION);
+        applog::log_startup("server", BUILD_VERSION);
         applog::self_test();
     }
-    applog::init("server", env!("CARGO_PKG_VERSION"));
+    applog::init("server", BUILD_VERSION);
     applog::install_panic_hook("后台");
-    applog::log_startup("server", env!("CARGO_PKG_VERSION"));
+    applog::log_startup("server", BUILD_VERSION);
     // 端口只在基础设施层解析（默认值唯一来源：SERVER_PORT / SANGUAI_PORT）。
     let addr = sanguai_infrastructure::http_server::resolve_addr();
     applog::info("启动", format!("监听地址：{addr}"));
     // 埋点（旁路）：后台自己只落本地，不做上报（默认关，保持零外呼）。
     // 「不回推自己」的环境变量已在 main 开头设好。
-    telemetry::init("server", env!("CARGO_PKG_VERSION"));
+    telemetry::init("server", BUILD_VERSION);
     telemetry::track(EventProps::AppStart(AppStartProps {
         site: "server".to_string(),
     }));
@@ -227,6 +247,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_services = services.clone();
     let admin_for_ui = admin.clone();
     let billing_for_ui = billing.clone();
+    let support_for_ui = support.clone();
     let traces_for_ui = traces.clone();
     let result = eframe::run_native(
         "三小妖上岗 · 后台",
@@ -240,6 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 store,
                 admin_for_ui,
                 billing_for_ui,
+                support_for_ui,
                 api_err,
                 traces_for_ui,
             )))
@@ -292,6 +314,10 @@ struct AdminApp {
     api_addr: String,
     /// API 服务启动失败原因（端口被占用等）；`Some` 时概览页标红。
     api_err: Arc<std::sync::Mutex<Option<String>>>,
+    /// P1（v0.6.1）：客服上下文——总览页展示客服账号、重置口令用。
+    support: Arc<SupportStore>,
+    /// P1（v0.6.1）：「重置客服口令」后显示的一次性新口令（关页/重置前可见）。
+    kefu_new_pwd: String,
     // ---- 后台总控制端 ----
     admin: Arc<PlatformAdmin>,
     billing: Arc<BillingStore>,
@@ -375,6 +401,7 @@ impl AdminApp {
         store: Arc<SledPlatformStore>,
         admin: Arc<PlatformAdmin>,
         billing: Arc<BillingStore>,
+        support: Arc<SupportStore>,
         api_err: Arc<std::sync::Mutex<Option<String>>>,
         traces: Arc<sanguai_infrastructure::trace::TraceStore>,
     ) -> Self {
@@ -404,6 +431,8 @@ impl AdminApp {
             status: String::new(),
             api_addr: sanguai_infrastructure::http_server::resolve_addr(),
             api_err,
+            support,
+            kefu_new_pwd: String::new(),
             admin,
             billing,
             admin_user: "admin".to_string(),
@@ -1359,6 +1388,52 @@ impl AdminApp {
             for mc in &stats.by_monster {
                 ui.label(format!("· {}：{} 次", monster_name(&mc.monster), mc.count));
             }
+            ui.add_space(12.0);
+            // P1（v0.6.1）：客服口令三处可见之一——总览页常驻展示账号，
+            // 并支持一键重置（立即生效：旧登录踢下线）。首开的一次性口令
+            // 在启动横幅里；忘了口令随时来这里重置，不再需要翻日志。
+            ui.label(
+                RichText::new("客服账号（客服端登录用）")
+                    .size(kit::FS_SECTION)
+                    .strong()
+                    .color(kit::C_TEAL),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("账号：kefu");
+                if ui
+                    .button(RichText::new("重置客服口令").color(kit::C_TEAL))
+                    .clicked()
+                {
+                    match self.support.reset_support_password("kefu") {
+                        Ok(pwd) => {
+                            // 明文口令只在本界面短暂显示（关闭页面 / 再次重置即清掉）。
+                            self.status.clear();
+                            self.kefu_new_pwd = pwd;
+                            applog::info("客服", "总览页已重置 kefu 口令（旧登录已失效）");
+                        }
+                        Err(e) => {
+                            self.kefu_new_pwd.clear();
+                            self.status = format!("重置失败：{}", e.message);
+                        }
+                    }
+                }
+            });
+            if !self.kefu_new_pwd.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "新口令：{}（立即生效；请抄走保存，离开本页后不再显示）",
+                        self.kefu_new_pwd
+                    ))
+                    .color(kit::C_GOLD),
+                );
+            } else {
+                ui.label(
+                    RichText::new("口令首开时在启动横幅里显示过；找不到就点上面的按钮重新生成。")
+                        .size(12.5)
+                        .color(kit::C_GREY),
+                );
+            }
             ui.add_space(16.0);
             ui.label(RichText::new("Tailscale 组网").size(16.0).strong().color(kit::C_TEAL));
             ui.add_space(4.0);
@@ -1396,7 +1471,14 @@ impl AdminApp {
             kit::form_label(ui, "本机对外地址备忘（Tailscale 100.x / 局域网 IP）");
             kit::form_input(ui, &mut self.advertise_addr, "例如 100.88.12.34", fw);
             kit::form_label(ui, "应用 Token（X-App-Token，三端一致）");
-            kit::form_input(ui, &mut self.token, "首开随机生成，见启动日志", fw);
+            // P0（v0.6.1）：写清当前生效 token 的来源——默认值还是管理员改过，
+            // 排查「三端连不上」时一眼判断是不是 token 不一致。
+            ui.label(
+                RichText::new(format!("当前来源：{}", self.store.token_source()))
+                    .size(12.5)
+                    .color(kit::C_GREY),
+            );
+            kit::form_input(ui, &mut self.token, "与三端一致的访问令牌", fw);
             let now = ui.input(|i| i.time);
             if kit::save_button(ui, "保存地址与 Token", "已保存 ✓", self.fb_platform.just_saved(now), kit::C_TEAL) {
                 self.save_platform(now);

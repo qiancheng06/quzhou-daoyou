@@ -19,7 +19,7 @@ use sanguai_infrastructure::http_client::SupportClient;
 use sanguai_infrastructure::prefs::{self, Prefs};
 use sanguai_infrastructure::telemetry;
 use sanguai_infrastructure::telemetry::event::*;
-use sanguai_infrastructure::{applog, ConnConfig, LocalStore};
+use sanguai_infrastructure::{applog, BUILD_VERSION, ConnConfig, LocalStore};
 use sanguai_ui as kit;
 
 use sanguai_domain::{ChatMessage, Role};
@@ -32,16 +32,16 @@ const AUTO_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 日志自检（CI 用）：只落文件，不开窗口。
     if std::env::var("SANXIAOYAO_LOG_SELFTEST").as_deref() == Ok("1") {
-        applog::init("support", env!("CARGO_PKG_VERSION"));
-        applog::log_startup("support", env!("CARGO_PKG_VERSION"));
+        applog::init("support", BUILD_VERSION);
+        applog::log_startup("support", BUILD_VERSION);
         applog::self_test();
     }
-    applog::init("support", env!("CARGO_PKG_VERSION"));
+    applog::init("support", BUILD_VERSION);
     applog::install_panic_hook("客服端");
-    applog::log_startup("support", env!("CARGO_PKG_VERSION"));
+    applog::log_startup("support", BUILD_VERSION);
 
     // 埋点（旁路）：本地事件日志永远可用；是否上报由设置文件决定（默认关）。
-    let tel = telemetry::init("support", env!("CARGO_PKG_VERSION"));
+    let tel = telemetry::init("support", BUILD_VERSION);
     let (tel_prefs, _) = prefs::load("support");
     let tel_conn: ConnConfig = LocalStore::open("sanguai_support_db")
         .get("conn")
@@ -426,7 +426,7 @@ impl SupportApp {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("客服账号：kefu（口令由服务端首开时随机生成并打印在启动日志，或经 SANXIAOYAO_SUPPORT_PASSWORD 设定；不在本程序里写死）")
+                    RichText::new("客服账号：kefu（口令见服务端启动横幅，或在后台「总览」页让管理员查看/重置；经 SANXIAOYAO_SUPPORT_PASSWORD 设定的部署不受影响）")
                         .size(12.0)
                         .color(kit::C_GREY),
                 );

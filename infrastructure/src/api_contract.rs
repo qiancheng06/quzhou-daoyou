@@ -693,6 +693,16 @@ pub struct AdminPasswordRequest {
     pub new_password: String,
 }
 
+/// P1（v0.6.1）：管理员重置客服口令。`new_password` 留空 → 服务端随机生成。
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct AdminSupportPasswordRequest {
+    #[serde(default)]
+    pub username: String,
+    /// 留空 = 服务端生成随机口令并在响应里返回（明文只出现这一次）。
+    #[serde(default)]
+    pub new_password: String,
+}
+
 /// 改额度 / 套餐的请求。字段省略 = 不改。
 ///
 /// `quota_used` 是商家侧「已用次数」，`quota_total` 改的是套餐总量（套餐表里对应项）。

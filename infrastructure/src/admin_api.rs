@@ -14,7 +14,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::api_contract::{code, AdminLoginRequest, AdminLoginResponse, AdminPasswordRequest,
-    AdminQuotaRequest, ApiError};
+    AdminQuotaRequest, AdminSupportPasswordRequest, ApiError};
 use crate::http_server::{api_err, support_token, ServerState};
 use crate::support::UNBOUND_SHOP;
 
@@ -81,6 +81,8 @@ pub fn admin_routes() -> Router<ServerState> {
         .route("/admin/session", get(admin_session))
         .route("/admin/logout", post(admin_logout))
         .route("/admin/password", post(admin_password))
+        // P1（v0.6.1）：管理员重置客服口令（立即生效：踢掉旧登录）。
+        .route("/admin/support-password", post(admin_support_password))
         .route("/admin/models", get(admin_models_get).put(admin_models_put))
         .route("/admin/models/export", get(admin_models_export))
         .route("/admin/models/import", post(admin_models_import))
@@ -514,6 +516,65 @@ async fn admin_password(
         .into_response(),
         Err(e) => api_err(e),
     }
+}
+
+/// P1（v0.6.1）：管理员重置客服口令。
+///
+/// * 请求体 `username` 留空 → 按 `kefu` 处理（当前唯一的客服账号口径）；
+/// * `new_password` 留空 → 服务端生成随机口令（12 位 hex）；
+///   非空则用管理员给的值（≥6 字符才收，太弱直接拒绝）。
+/// * 重置立即生效：该账号现有登录 token 全部失效。
+/// * 响应里的 `new_password` 是**明文唯一一次回显**（不落库、不进日志）。
+async fn admin_support_password(
+    State(st): State<ServerState>,
+    req: Request<axum::body::Body>,
+) -> Response {
+    // P0-2：中间件没写入调用者 → 一律按未认证处理（fail-closed）。
+    let Some(c) = caller(&req) else {
+        return api_err(ApiError::unauthorized(code::UNAUTHORIZED, "管理员未登录或登录已过期"));
+    };
+    // P0-3：写操作只允许管理员，客服 token 不得越权改口令（尤其是自己的）。
+    if !c.is_admin {
+        return api_err(ApiError::forbidden(code::FORBIDDEN, "仅管理员可执行该操作"));
+    }
+    let body = match read_json::<AdminSupportPasswordRequest>(req).await {
+        Ok(b) => b,
+        Err(e) => return api_err(e),
+    };
+    let username = if body.username.trim().is_empty() {
+        "kefu".to_string()
+    } else {
+        body.username.trim().to_string()
+    };
+    let new_password = if body.new_password.trim().is_empty() {
+        // 随机口令由 SupportStore 生成（与首开一次性口令同规格）。
+        None
+    } else {
+        let p = body.new_password.trim().to_string();
+        if p.chars().count() < 6 {
+            return api_err(ApiError::bad_request(
+                code::BAD_REQUEST,
+                "新口令至少 6 个字符",
+            ));
+        }
+        Some(p)
+    };
+    let pwd = match new_password {
+        Some(p) => st.support.set_support_password(&username, &p),
+        None => st.support.reset_support_password(&username),
+    };
+    let pwd = match pwd {
+        Ok(p) => p,
+        Err(e) => return api_err(e),
+    };
+    st.admin.audit(&c.name, "admin.support_password", &username, "重置客服口令");
+    Json(serde_json::json!({
+        "ok": true,
+        "username": username,
+        "new_password": pwd,
+        "message": "口令已重置并立即生效（该账号的旧登录已全部失效）",
+    }))
+    .into_response()
 }
 
 async fn admin_models_get(State(st): State<ServerState>) -> Response {

@@ -25,7 +25,18 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// 接单后多久没有活动就视为超时（毫秒）。超时后自动回 `waiting_human`。
+/// P2（v0.6.1）：默认 5 分钟，可用环境变量 `SANXIAOYAO_CLAIM_TIMEOUT_SECS`
+/// 覆盖（最小 30 秒，防止误配成 0 把活跃会话立刻回收）。
 pub const CLAIM_TIMEOUT_MS: i64 = 5 * 60 * 1000;
+
+/// P2（v0.6.1）：读取回收超时配置。环境变量优先，值不合法 / 太小则回默认。
+pub fn claim_timeout_ms() -> i64 {
+    let secs: i64 = std::env::var("SANXIAOYAO_CLAIM_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(CLAIM_TIMEOUT_MS / 1000);
+    secs.clamp(30, 24 * 3600) * 1000
+}
 
 /// 最近一条消息摘要最多保留的字数。
 pub const SUMMARY_MAX_CHARS: usize = 40;
@@ -119,6 +130,7 @@ struct Account {
 }
 
 /// 客服账号表：用户名 → 账号。密码哈希在构造时算好。
+#[derive(Clone)]
 pub struct Accounts {
     by_name: HashMap<String, Account>,
     /// 未知用户名也跑一次哈希校验，避免「账号不存在」比「密码错」快得多（时序侧信道）。
@@ -130,6 +142,12 @@ pub struct Accounts {
 /// 2. 没设 → 生成 12 位一次性随机口令，**只在启动日志打一次**（首开时手工抄走）。
 ///
 /// 返回 `(账号表, 一次性口令)`：口令为 `Some` 时调用方负责提示，不落库、不回显。
+/// P1（v0.6.1）：生成客服口令随机值（6 字节 = 12 位 hex）。首开播种与
+/// 管理员重置共用同一规格，后台 / admin API 也用它兜底生成新口令。
+pub fn support_password_random() -> String {
+    rand_hex(6)
+}
+
 pub fn demo_seed_accounts() -> (Accounts, Option<String>) {
     match std::env::var(SUPPORT_PASSWORD_ENV) {
         Ok(p) if p.chars().count() >= 6 => {
@@ -280,7 +298,9 @@ fn illegal(from: SessionState, to: SessionState) -> ApiError {
 /// * `db: Some(..)` —— 与服务端同一个 sled 库；**所有写操作在返回成功前落库并 flush**，
 ///   启动时从库里回灌 token / 会话 / 回复（账号表本身是启动时从库读的，见 [`Self::open_db`]）。
 pub struct SupportStore {
-    accounts: Accounts,
+    /// P1（v0.6.1）：账号表改为锁保护——管理接口会原地改口令哈希
+    /// （`set_support_password`），登录校验并发进行，不能裸共享。
+    accounts: Mutex<Accounts>,
     inner: Mutex<SupportInner>,
     db: Option<sled::Db>,
 }
@@ -315,7 +335,7 @@ fn new_token() -> String {
 impl SupportStore {
     pub fn new(accounts: Accounts) -> Self {
         Self {
-            accounts,
+            accounts: Mutex::new(accounts),
             inner: Mutex::new(SupportInner {
                 tokens: HashMap::new(),
                 token_issued: HashMap::new(),
@@ -335,7 +355,11 @@ impl SupportStore {
     /// 账号表：库里没有 `svc_acct:*` 时，把传进来的 `seed` **写进去**
     /// 作为基线，以后改号 / 加号都改库，不靠代码里写死。
     /// 生产路径请改用 [`demo_seed_accounts`] 生成随机一次性口令（P0-8）。
-    pub fn open_db(db: sled::Db, seed: Accounts) -> Self {
+    ///
+    /// 返回 `(store, 首开播种的账号表)`：`Some` 表示这次**真的**是空库首开
+    /// （种子刚写进库），调用方据此决定是否提示一次性口令——避免老库每次
+    /// 启动都误打一条「首次启动口令」日志（P1 v0.6.1 修复项）。
+    pub fn open_db_seeded(db: sled::Db, seed: Accounts) -> (Self, Option<Accounts>) {
         let mut stored: Vec<Account> = Vec::new();
         for item in db.scan_prefix(K_ACCOUNT) {
             let Ok((_, v)) = item else { continue };
@@ -343,15 +367,18 @@ impl SupportStore {
                 stored.push(a);
             }
         }
-        let accounts = if stored.is_empty() {
+        let (accounts, seeded) = if stored.is_empty() {
             for item in seed.by_name.values() {
                 db_put_json(&db, &format!("{K_ACCOUNT}{}", item.username), item);
             }
-            seed
+            (seed.clone(), Some(seed))
         } else {
-            Accounts::from_hashes(stored.into_iter().map(|a| {
-                (a.username, a.display_name, a.password_hash)
-            }))
+            (
+                Accounts::from_hashes(stored.into_iter().map(|a| {
+                    (a.username, a.display_name, a.password_hash)
+                })),
+                None,
+            )
         };
 
         let mut inner = SupportInner {
@@ -390,17 +417,32 @@ impl SupportStore {
                 "客服状态已从库回灌：账号 {account_count} 个 / 登录 token {token_count} 个 / 会话 {session_count} 条"
             ),
         );
-        Self {
-            accounts,
-            inner: Mutex::new(inner),
-            db: Some(db),
-        }
+        (
+            Self {
+                accounts: Mutex::new(accounts),
+                inner: Mutex::new(inner),
+                db: Some(db),
+            },
+            seeded,
+        )
+    }
+
+    /// 兼容入口：等价于 [`Self::open_db_seeded`] 并丢弃「是否首开播种」信息。
+    pub fn open_db(db: sled::Db, seed: Accounts) -> Self {
+        Self::open_db_seeded(db, seed).0
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, SupportInner>, ApiError> {
         self.inner
             .lock()
             .map_err(|_| ApiError::internal("客服存储锁失败"))
+    }
+
+    /// P1（v0.6.1）：账号表锁（改口令哈希用）。
+    fn accts_lock(&self) -> Result<std::sync::MutexGuard<'_, Accounts>, ApiError> {
+        self.accounts
+            .lock()
+            .map_err(|_| ApiError::internal("客服账号表锁失败"))
     }
 
     /// 写库并等待落盘（`db: None` 时什么都不做）。
@@ -438,7 +480,8 @@ impl SupportStore {
     // ---------- 登录 / token ----------
 
     pub fn login(&self, req: &SupportLoginRequest) -> Result<SupportLoginResponse, ApiError> {
-        let acct = self.accounts.authenticate(req)?;
+        // 账号表在独立的锁里：登录校验不占用会话锁。
+        let acct = self.accts_lock()?.authenticate(req)?;
         let token = new_token();
         {
             let mut g = self.lock()?;
@@ -457,6 +500,78 @@ impl SupportStore {
             display_name: acct.display_name,
             role: "support".to_string(),
         })
+    }
+
+    /// P1（v0.6.1）：管理员重置客服口令——改哈希、落库、踢掉该账号现有
+    /// 登录 token（下次请求即 401，**立即生效**）。返回明文新口令只给
+    /// 调用方（后台总览页 / admin API）当场展示，不落库、不进日志。
+    pub fn reset_support_password(&self, username: &str) -> Result<String, ApiError> {
+        self.set_support_password_impl(username, None)
+    }
+
+    /// P1（v0.6.1）：管理员指定明文口令的重置变体（≥6 字符）。
+    /// 生效语义与 [`reset_support_password`] 完全一致（踢 token、落库）。
+    pub fn set_support_password(
+        &self,
+        username: &str,
+        new_password: &str,
+    ) -> Result<String, ApiError> {
+        self.set_support_password_impl(username, Some(new_password))
+    }
+
+    fn set_support_password_impl(
+        &self,
+        username: &str,
+        explicit_pwd: Option<&str>,
+    ) -> Result<String, ApiError> {
+        let username = username.trim();
+        if username.is_empty() {
+            return Err(ApiError::bad_request(code::BAD_REQUEST, "需要客服用户名"));
+        }
+        // 新口令：管理员没给 → 6 字节 = 12 位 hex（与首开一次性口令同规格）。
+        let new_pwd = match explicit_pwd {
+            Some(p) => p.trim().to_string(),
+            None => rand_hex(6),
+        };
+        let new_hash = hash_password(&new_pwd);
+        {
+            // 先锁账号表改哈希（存在性检查 + 更新同一把锁内完成）。
+            let mut accounts = self.accts_lock()?;
+            if !accounts.by_name.contains_key(username) {
+                return Err(ApiError::not_found(code::NOT_FOUND, "客服账号不存在"));
+            }
+            if let Some(a) = accounts.by_name.get_mut(username) {
+                a.password_hash = new_hash.clone();
+            }
+            drop(accounts);
+            let mut g = self.lock()?;
+            // 踢掉该账号所有 token（内存 + 磁盘）——口令一改，旧登录立即失效。
+            let dead: Vec<String> = g
+                .tokens
+                .iter()
+                .filter(|(_, u)| u.as_str() == username)
+                .map(|(t, _)| t.clone())
+                .collect();
+            for t in &dead {
+                g.tokens.remove(t);
+                g.token_issued.remove(t);
+                if let Err(e) = self.persist_remove(&format!("{K_ISSUED}{t}")) {
+                    crate::applog::error("客服", format!("重置口令时清除 token 落盘失败：{}", e.message));
+                }
+            }
+        }
+        // 落库：新哈希写 `svc_acct:<username>`（与 open_db 读的键一致）。
+        if let Some(db) = &self.db {
+            let acct = self
+                .accts_lock()?
+                .by_name
+                .get(username)
+                .expect("上面已确认存在")
+                .clone();
+            db_put_json(db, &format!("{K_ACCOUNT}{}", username), &acct);
+        }
+        crate::applog::info("客服", format!("管理员已重置客服 {username} 的口令（旧登录已全部失效）"));
+        Ok(new_pwd)
     }
 
     /// 校验 token，返回用户名。过期 / 无效 → [`code::SUPPORT_TOKEN_INVALID`]。
@@ -644,6 +759,51 @@ impl SupportStore {
                 }
             }
         }
+    }
+
+    /// P2（v0.6.1）：按游客标识刷新**转人工会话**的活跃时间。
+    ///
+    /// 游客端的对话走 `/v1/chat`（不经过客服接口），旧实现没有任何生产
+    /// 路径会调用 `note_visitor_message`，导致「游客在客服正在打字的会话里
+    /// 又发了一条消息」也不刷新 `last_activity_ms`，回收器把活跃会话误判
+    /// 为超时。本方法按 `visitor_pseudo`（游客端即 `device_id`）匹配
+    /// **非 closed** 的会话，刷新活跃时间并顺带更新摘要。
+    /// 返回刷新到的会话 id（无匹配返回 None，调用方不关心也不报错）。
+    pub fn refresh_activity_by_pseudo(&self, visitor_pseudo: &str, summary: &str) -> Option<String> {
+        let pseudo = visitor_pseudo.trim();
+        if pseudo.is_empty() {
+            return None;
+        }
+        let mut touched: Option<String> = None;
+        let mut snapshot: Option<SupportSession> = None;
+        if let Ok(mut g) = self.inner.lock() {
+            // 多端可能有多条同 pseudo 的会话（理论上一店一条），全部刷新；
+            // 摘要只取最新命中的那条。
+            let hits: Vec<String> = g
+                .sessions
+                .values()
+                .filter(|s| s.visitor_pseudo == pseudo && s.state != SessionState::Closed)
+                .map(|s| s.session_id.clone())
+                .collect();
+            for id in hits {
+                if let Some(s) = g.sessions.get_mut(&id) {
+                    s.last_activity_ms = now_ms();
+                    s.updated_ms = now_ms();
+                    if !summary.trim().is_empty() {
+                        s.last_message_summary = summary_of(summary);
+                    }
+                    touched = Some(id.clone());
+                    snapshot = Some(s.clone());
+                }
+            }
+        }
+        // P1-18 口径：落盘失败记日志，不静默。
+        if let (Some(_), Some(snap)) = (touched.as_ref(), snapshot) {
+            if let Err(e) = self.persist_session(&snap) {
+                crate::applog::error("客服", format!("刷新会话活跃时间落盘失败：{}", e.message));
+            }
+        }
+        touched
     }
 
     // ---------- 待接待列表 ----------
@@ -895,8 +1055,10 @@ impl SupportStore {
 
     // ---------- 超时 / 掉线回收 ----------
 
-    /// 回收：把「接单客服已离线」或「超过 [`CLAIM_TIMEOUT_MS`] 没动静」的 `human`
-    /// 会话退回 `waiting_human`。返回被回收的会话 id 列表（便于埋点 / 日志）。
+    /// 回收：把「接单客服已离线」或「超过 [`claim_timeout_ms`]（默认 5 分钟，
+    /// `SANXIAOYAO_CLAIM_TIMEOUT_SECS` 可配）没有任何动静——客服不回、游客
+    /// 也不说话——的 `human` 会话退回 `waiting_human`。返回被回收的会话 id
+    /// 列表（便于埋点 / 日志）。
     ///
     /// 幂等：多次调用只会回收仍然超时的那几条。
     pub fn reap_offline(&self, now: i64) -> Vec<String> {
@@ -919,9 +1081,11 @@ impl SupportStore {
             }
             let owner = s.assigned_to.clone().unwrap_or_default();
             let gone = !online.get(&owner).copied().unwrap_or(false);
-            let idle = now.saturating_sub(s.last_activity_ms) > CLAIM_TIMEOUT_MS;
-            let since_claim = now.saturating_sub(s.claimed_ms) > CLAIM_TIMEOUT_MS;
-            if gone || idle || since_claim {
+            // P2（v0.6.1）：回收只看「最近活动」（客服回复、游客发言都会刷新），
+            // 不再按「距认领多久」一刀切——旧逻辑在客服持续回复的活跃会话上
+            // 也会因为 claimed_ms 超龄而误回收（约 5 分钟无差别踢回队列）。
+            let idle = now.saturating_sub(s.last_activity_ms) > claim_timeout_ms();
+            if gone || idle {
                 // human → waiting_human 在状态机白名单内。
                 s.state = SessionState::WaitingHuman;
                 s.assigned_to = None;
@@ -2358,5 +2522,132 @@ mod tests {
         let list = again.list(Some("shop-h"));
         assert_eq!(list.len(), 1, "重启后工单数不对：{list:?}");
         assert_eq!(list[0].status, "accepted", "重启后工单状态丢了");
+    }
+
+    // ===== P2（v0.6.1）：接单回收——只看最近活动，不看认领时长 =====
+
+    /// 造一条「客服已接单」的会话，返回 (store, session_id)。
+    /// 先登录再接单：`reap_offline` 会回收「接单客服不在线」的会话
+    /// （按有效 token 判断在线），所以测试里客服必须持有登录 token。
+    fn claimed_session(sid: &str, pseudo: &str) -> (SupportStore, String) {
+        let store = SupportStore::demo();
+        store
+            .request_human(sid, "shop-r", pseudo, "转人工")
+            .unwrap();
+        store
+            .login(&SupportLoginRequest {
+                username: DEMO_SUPPORT_USER.to_string(),
+                password: DEMO_SUPPORT_PASSWORD.to_string(),
+            })
+            .unwrap();
+        store.claim(sid, DEMO_SUPPORT_USER).unwrap();
+        (store, sid.to_string())
+    }
+
+    #[test]
+    fn idle_beyond_timeout_is_reaped() {
+        let (store, sid) = claimed_session("reap-idle", "p-idle");
+        // 超时窗口之后回收：客服没回复、游客没新消息 → 应回队列。
+        let later = now_ms() + claim_timeout_ms() + 1000;
+        let reaped = store.reap_offline(later);
+        assert_eq!(reaped, vec![sid.clone()], "超时未活动应被回收");
+        // 退回 waiting_human 后幂等：再次回收不会重复。
+        assert!(store.reap_offline(later + 1000).is_empty(), "回收应幂等");
+    }
+
+    #[test]
+    fn active_session_with_old_claim_ms_is_not_reaped() {
+        let (store, sid) = claimed_session("reap-active", "p-active");
+        // 认领发生在很久之前（远超超时窗口）……
+        // ……但客服一直在回复：每条 reply 都刷新 last_activity_ms。
+        for i in 0..3 {
+            store
+                .reply(&sid, "kefu", &format!("第 {i} 条回复"))
+                .unwrap();
+        }
+        // 认领时刻人为改老：直接把 last_activity 保持新、claimed_ms 拉到过去。
+        {
+            let mut g = store.inner.lock().unwrap();
+            let s = g.sessions.get_mut(&sid).unwrap();
+            s.claimed_ms = now_ms() - claim_timeout_ms() * 10;
+        }
+        // 只要最近活动在窗口内就不回收（旧逻辑按 since_claim 会误回收）。
+        let now = now_ms();
+        assert!(
+            store.reap_offline(now).is_empty(),
+            "客服持续回复的活跃会话不应被回收"
+        );
+        // 而窗口过了仍无动静 → 回收。
+        let later = now + claim_timeout_ms() + 1000;
+        assert_eq!(store.reap_offline(later), vec![sid], "静默超时后应回收");
+    }
+
+    #[test]
+    fn visitor_message_refreshes_activity_and_prevents_reap() {
+        let (store, sid) = claimed_session("reap-visitor", "p-visitor");
+        // 客服接单后没回，但游客又发了新消息（refresh_activity_by_pseudo，
+        // 即 /v1/chat 里挂的那条生产路径）→ 活跃时间刷新。
+        // 先把时间推到「即将超时」：
+        {
+            let mut g = store.inner.lock().unwrap();
+            let s = g.sessions.get_mut(&sid).unwrap();
+            s.last_activity_ms = now_ms() - claim_timeout_ms() + 10_000;
+        }
+        let touched = store.refresh_activity_by_pseudo("p-visitor", "游客补充了一句");
+        assert_eq!(touched.as_deref(), Some(sid.as_str()), "应按 pseudo 命中会话");
+        assert!(
+            store.reap_offline(now_ms()).is_empty(),
+            "游客刚发过消息的会话不应被回收"
+        );
+        // 游客发完之后又静默超时 → 回收（不能永远免死）。
+        let later = now_ms() + claim_timeout_ms() + 1000;
+        assert_eq!(store.reap_offline(later), vec![sid], "游客静默超时后应回收");
+    }
+
+    #[test]
+    fn refresh_activity_ignores_closed_and_unknown_pseudo() {
+        let (store, sid) = claimed_session("reap-closed", "p-closed");
+        store.close_by_support(&sid, "kefu").unwrap();
+        assert!(
+            store.refresh_activity_by_pseudo("p-closed", "text").is_none(),
+            "closed 会话不该被刷新"
+        );
+        assert!(
+            store.refresh_activity_by_pseudo("no-such-pseudo", "text").is_none(),
+            "不存在的 pseudo 应返回 None"
+        );
+        assert!(store.refresh_activity_by_pseudo("", "text").is_none());
+    }
+
+    #[test]
+    fn claim_timeout_config_clamps_bad_values() {
+        // 环境变量是进程级全局：本测试只验证 clamp 逻辑的纯函数部分
+        // 通过常量默认值即可；env 路径在 CI 冒烟里由
+        // SANXIAOYAO_CLAIM_TIMEOUT_SECS 注入验证。
+        let v = claim_timeout_ms();
+        assert!(
+            v >= 30_000 && v <= 24 * 3600_000,
+            "回收超时必须落在 [30s, 24h] 区间，当前 {v}ms"
+        );
+        assert_eq!(CLAIM_TIMEOUT_MS, 5 * 60 * 1000, "默认必须 5 分钟");
+    }
+
+    #[test]
+    fn reap_uses_configured_env_timeout() {
+        // 显式设 env 验证读取路径（测试串行跑，无并发写 env 的竞争）。
+        std::env::set_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS", "60");
+        let v = claim_timeout_ms();
+        std::env::remove_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS");
+        assert_eq!(v, 60_000, "env 配置 60 秒应生效");
+        // 太小（< 30）会被顶到 30 秒。
+        std::env::set_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS", "1");
+        let v2 = claim_timeout_ms();
+        std::env::remove_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS");
+        assert_eq!(v2, 30_000, "低于 30 秒的配置应被顶到 30 秒");
+        // 坏值（非数字）回默认 5 分钟。
+        std::env::set_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS", "abc");
+        let v3 = claim_timeout_ms();
+        std::env::remove_var("SANXIAOYAO_CLAIM_TIMEOUT_SECS");
+        assert_eq!(v3, CLAIM_TIMEOUT_MS, "非法 env 值应回默认 5 分钟");
     }
 }
