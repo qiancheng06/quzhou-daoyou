@@ -147,6 +147,25 @@ impl HttpBackendClient {
         Ok(())
     }
 
+    /// P1（v0.6.1）：商家端在线探活——不走 `self.get`（它挂的是长超时的
+    /// 默认 agent），而是像游客端 `quick_ping` 一样用短超时独立 agent
+    /// （连接 1.5 秒 / 整体 2 秒），探活结果不拖慢额度轮询。
+    pub fn quick_ping(&self) -> Result<(), String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_millis(1500))
+            .timeout(Duration::from_secs(2))
+            .build();
+        let url = format!("{}/v1/ping", self.base);
+        let v: serde_json::Value = agent
+            .get(&url)
+            .set("X-App-Token", &self.token)
+            .call()
+            .map_err(HttpBackendClient::err_text)?
+            .into_json()
+            .map_err(|e| format!("响应解析失败：{e}"))?;
+        HttpBackendClient::decode::<serde_json::Value>(v).map(|_| ())
+    }
+
     pub fn chat(&self, req: &ChatRequest) -> Result<ChatResponse, String> {
         self.post("/v1/chat", req)
     }

@@ -19,22 +19,22 @@ use sanguai_infrastructure::http_client::HttpBackendClient;
 use sanguai_infrastructure::prefs::{self, Prefs};
 use sanguai_infrastructure::telemetry;
 use sanguai_infrastructure::telemetry::event::*;
-use sanguai_infrastructure::{applog, ConnConfig, LocalStore};
+use sanguai_infrastructure::{applog, BUILD_VERSION, ConnConfig, LocalStore};
 use sanguai_ui as kit;
 use std::sync::mpsc::{Receiver, Sender};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 日志自检（CI 用）：只落文件，不开窗口。
     if std::env::var("SANXIAOYAO_LOG_SELFTEST").as_deref() == Ok("1") {
-        applog::init("merchant", env!("CARGO_PKG_VERSION"));
-        applog::log_startup("merchant", env!("CARGO_PKG_VERSION"));
+        applog::init("merchant", BUILD_VERSION);
+        applog::log_startup("merchant", BUILD_VERSION);
         applog::self_test();
     }
-    applog::init("merchant", env!("CARGO_PKG_VERSION"));
+    applog::init("merchant", BUILD_VERSION);
     applog::install_panic_hook("商家端");
-    applog::log_startup("merchant", env!("CARGO_PKG_VERSION"));
+    applog::log_startup("merchant", BUILD_VERSION);
     // 埋点（旁路）：本地事件日志永远可用；是否上报由设置文件决定（默认关）。
-    let tel = telemetry::init("merchant", env!("CARGO_PKG_VERSION"));
+    let tel = telemetry::init("merchant", BUILD_VERSION);
     let (tel_prefs, _) = prefs::load("merchant");
     let tel_conn: ConnConfig = LocalStore::open("sanguai_merchant_db")
         .get("conn")
@@ -152,6 +152,10 @@ struct MerchantApp {
     /// 评审第 8 项：额度查过一次但没拿到（后台不在线 / 请求失败）。
     /// 有它就不再一直显示「正在读取…」，改为给一句可讲清楚的状态。
     quota_failed: bool,
+    /// P1（v0.6.1）：**连接状态**（`/v1/ping` 探活最近一次成功与否），与
+    /// 「额度接口取没取到」分开——连着但额度没取到，只提示额度本身，
+    /// 不再误报「后台未连接」。
+    ping_ok: bool,
     quota_rx: Receiver<Result<MerchantQuotaView, String>>,
     quota_tx: Sender<Result<MerchantQuotaView, String>>,
     next_quota_poll: std::time::Instant,
@@ -244,6 +248,7 @@ impl MerchantApp {
             prefs: pf,
             quota: None,
             quota_failed: false,
+            ping_ok: true,
             quota_rx,
             quota_tx,
             next_quota_poll: std::time::Instant::now(),
@@ -379,9 +384,13 @@ impl MerchantApp {
         while let Ok(res) = self.quota_rx.try_recv() {
             let q = match res {
                 Ok(q) => q,
-                Err(_) => {
+                Err(e) => {
                     // 评审第 8 项：一次没取到就标失败，界面按真实状态显示，
                     // 不再永远停在「正在读取套餐额度…」。
+                    // P1（v0.6.1）：`[ping]` 前缀 = 探活失败（网络断 / 401
+                    // token 不一致）→ 连接问题；否则说明探活是通的，只是
+                    // 额度接口没取到 → 仅额度暂不可用，不误报「后台未连接」。
+                    self.ping_ok = !e.starts_with("[ping]");
                     self.quota_failed = true;
                     continue;
                 }
@@ -398,6 +407,7 @@ impl MerchantApp {
             }
             self.last_quota_remaining = Some(q.quota_remaining);
             self.quota_failed = false;
+            self.ping_ok = true; // 额度拿到了，连接必然是通的
             self.quota = Some(q);
         }
         let now = std::time::Instant::now();
@@ -408,10 +418,15 @@ impl MerchantApp {
             if let Some(shop_id) = self.bound.clone() {
                 let tx = self.quota_tx.clone();
                 std::thread::spawn(move || {
-                    // 单店自营视图：套餐名 + 已用 + 剩余，一个接口全给。
-                    let q = HttpBackendClient::new(&conn)
-                        .merchant_quota(&shop_id)
-                        .map_err(|e| e.to_string());
+                    // P1（v0.6.1）：额度轮询线程顺带做一次轻量探活（quick_ping，
+                    // 1.5s 连接超时）——连接状态与「额度接口结果」分开判定：
+                    // ping 通但额度失败 → 只提示额度；ping 不通 → 才报连接问题。
+                    // ping 的错误统一打 `[ping]` 前缀，接收端据此区分两态。
+                    let client = HttpBackendClient::new(&conn);
+                    let ping = client.quick_ping().map_err(|e| format!("[ping] {e}"));
+                    let q = ping.and_then(|_| {
+                        client.merchant_quota(&shop_id).map_err(|e| e.to_string())
+                    });
                     let _ = tx.send(q);
                 });
             }
@@ -748,11 +763,23 @@ impl eframe::App for MerchantApp {
                     );
                     ui.add_space(6.0);
                 } else if self.quota_failed {
-                    ui.label(
-                        RichText::new("套餐额度暂未取到（后台未连接，恢复后自动刷新）")
-                            .size(kit::T_AUX)
-                            .color(kit::C_RED),
-                    );
+                    // P1（v0.6.1）：连接状态与额度状态**分开提示**。
+                    // 连接断（探活失败 / 401）才红色报「后台未连接」；
+                    // 连接正常而额度接口暂时没取到 → 中性提示额度本身，
+                    // 并告知会自动重试。旧版只要额度失败就一律红字「后台未连接」。
+                    if self.ping_ok {
+                        ui.label(
+                            RichText::new("套餐额度暂未取到（后台连接正常，额度服务稍后自动重试）")
+                                .size(kit::T_AUX)
+                                .color(kit::C_GOLD),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("后台未连接（网络断开或令牌不一致），恢复后自动重试")
+                                .size(kit::T_AUX)
+                                .color(kit::C_RED),
+                        );
+                    }
                     ui.add_space(6.0);
                 } else {
                     ui.label(RichText::new("正在读取套餐额度…").size(kit::T_AUX).color(kit::C_GREY));
@@ -921,7 +948,13 @@ impl MerchantApp {
         };
         let remaining = match &self.quota {
             Some(q) => format!("{} / {}", q.quota_remaining, q.quota_total),
-            None if self.quota_failed => "暂时取不到".to_string(),
+            None if self.quota_failed => {
+                if self.ping_ok {
+                    "额度稍后重试".to_string()
+                } else {
+                    "后台未连接".to_string()
+                }
+            }
             None => "—".to_string(),
         };
         let pending = match self.session.as_ref().map(|s| s.state.as_str()) {
