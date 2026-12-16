@@ -36,7 +36,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = os.environ.get("SANGUAI_BUILD_VERSION", "0.6.1")
+VERSION = os.environ.get("SANGUAI_BUILD_VERSION", "0.7.0")
 DEFAULT_PORT = 8650
 DEFAULT_RUST = "http://127.0.0.1:8642"
 # P0（v0.6.1）：与 Rust 端 DEFAULT_TOKEN / 三端内置值对齐的出厂演示 token——
