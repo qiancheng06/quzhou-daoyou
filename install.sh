@@ -2147,6 +2147,10 @@ do_update() {
     v="$(state_field BIN_DIR "$record")";      [ -n "$v" ] && BIN_DIR="$v"
     v="$(state_field DATA_ROOT "$record")";    [ -n "$v" ] && DATA_ROOT="$v"
     v="$(state_field WORK_DIR "$record")";     [ -n "$v" ] && WORK_DIR="$v"
+    # 2026-12-17 修：升级必须把安装记录写回「原安装根」。
+    # STATE_FILE 在脚本开头按默认前缀定死，自定义 --prefix 升级时会写去
+    # /opt/sanxiaoyao（目录不存在→报错），原记录不更新→下次 --check 仍提示升级。
+    STATE_FILE="$PREFIX/.install-state"
     v="$(state_field VERSION "$record")"
     if [ -n "$v" ] && [ "${v#v}" != "${RESOLVED_REF#v}" ]; then
       warn "当前 $v → 升级到 $RESOLVED_REF"
