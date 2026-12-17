@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sanguai_application::{AiGateway, SanGuaiServices};
-use sanguai_domain::{ConfigRepository, DEFAULT_CONFIDENCE_THRESHOLD, DishCard, ShopRepository};
+use sanguai_domain::{ConfigRepository, DEFAULT_CONFIDENCE_THRESHOLD, DishCard, ShopRepository, MAX_IMAGES_PER_ANSWER};
 use sanguai_infrastructure::http_server::router_with_stores_and_admin;
 use sanguai_infrastructure::platform_admin::PlatformAdmin;
 use sanguai_infrastructure::sled_store::SledPlatformStore;
@@ -183,6 +183,34 @@ fn recommend_chain_integration() {
         "没有 media 的旧店铺应输出空数组：{cards:#?}"
     );
     assert_eq!(gw.calls.load(Ordering::SeqCst), 0, "推荐链路不应调模型");
+    // 1b) images 扁平数组：非空、都是真实可请求地址、数量≤6、视频带 type=video。
+    let images = d["data"]["images"].as_array().cloned().unwrap_or_default();
+    assert!(!images.is_empty(), "推荐回复应带 images（图片直接给前端看）：{d:#?}");
+    assert!(images.len() <= MAX_IMAGES_PER_ANSWER, "每条回复最多 {MAX_IMAGES_PER_ANSWER} 张图");
+    for img in &images {
+        let url = img["url"].as_str().unwrap_or_default();
+        assert!(
+            url.starts_with("/api/dishes/") || url.starts_with("/api/media/"),
+            "图片地址必须是本服务真实静态地址：{url}"
+        );
+        assert!(!img["caption"].as_str().unwrap_or_default().is_empty(), "图要带说明（菜名）：{img:#?}");
+        let kind = img["type"].as_str().unwrap_or_default();
+        assert!(kind == "image" || kind == "video", "type 只能 image/video：{kind}");
+    }
+    // 卡片里的图必须进 images（前端只认 images，卡片里的只是档案）。
+    assert!(
+        images.iter().any(|i| i["url"] == "/api/dishes/santouyizhang.png"),
+        "招牌菜图应出现在 images：{images:#?}"
+    );
+    // 返回的地址必须真的能取到（curl 级验证）。
+    let first_url = images[0]["url"].as_str().unwrap().to_string();
+    let r = ureq::get(&format!("{}{}", base, first_url))
+        .set("X-App-Token", APP_TOKEN)
+        .timeout(Duration::from_secs(10))
+        .call()
+        .expect("images 里的地址必须可直接 GET");
+    assert_eq!(r.status(), 200, "images[0] 应 200：{first_url}");
+    println!("==== EVIDENCE images[0] GET {} -> 200 {}", first_url, r.header("Content-Type").unwrap_or_default());
 
     // 2) 「性价比」→ 出性价比的店（测试建的 c + kb.json 种子里的 qingwei 推广店）。
     let d = ask(&base, "衢州哪家吃划算实惠");
@@ -210,17 +238,37 @@ fn recommend_chain_integration() {
         "视频必须带封面，避免客户端黑块"
     );
 
+    // 2b) 性价比推荐也应带 images（媒体图直接给前端）。
+    let images2 = d["data"]["images"].as_array().cloned().unwrap_or_default();
+    assert!(!images2.is_empty(), "性价比推荐也应带 images：{d:#?}");
+    assert!(
+        images2.iter().any(|i| i["url"] == "/api/media/assets/media/demo-qingwei.mp4"),
+        "宣传片应进 images：{images2:#?}"
+    );
+
     // 3) 事实型问题 → 原知识库链路不受影响（种子知识库命中江郎山门票）。
     let d = ask(&base, "江郎山门票多少钱");
     assert_eq!(d["data"]["source"], "kb", "事实问题不该被推荐截胡：{d}");
     let cards = d["data"]["cards"].as_array().cloned().unwrap_or_default();
     assert!(cards.is_empty(), "非推荐回复不应带卡片");
+    assert!(
+        d["data"]["images"].as_array().cloned().unwrap_or_default().is_empty(),
+        "纯问答不带图，绝不编造图片地址"
+    );
+    println!("==== EVIDENCE 请求：POST /v1/chat {{\"context\":\"visitor\",\"monster\":\"dujiao\",\"message\":\"江郎山门票多少钱\"}}");
+    println!("==== EVIDENCE 响应（纯问答，images 为空）：{}", serde_json::to_string_pretty(&d).unwrap());
 
     // 4) 推荐类问题但没有任何店铺命中（没有任何店带这个标签）→ 也走兜底，绝不硬凑。
     let (base2, _) = serve("miss", vec![shop("c", "实惠大排档", &["性价比高"], false)]);
     let d = ask(&base2, "推荐一家能唱歌的KTV店");
     assert_ne!(d["data"]["source"], "recommend", "未命中不得伪装推荐：{d}");
     assert!(d["data"]["cards"].as_array().unwrap().is_empty(), "未命中不应带卡片");
+    assert!(
+        d["data"]["images"].as_array().cloned().unwrap_or_default().is_empty(),
+        "未命中兜底不带图，绝不硬凑"
+    );
+    println!("==== EVIDENCE 请求（未命中兜底）：POST /v1/chat message=\"推荐一家能唱歌的KTV店\"");
+    println!("==== EVIDENCE 响应（images 为空，老实兜底）：{}", serde_json::to_string_pretty(&d).unwrap());
 
     // 5) GET /shops/recommend 端点。
     let resp = ureq::get(&format!("{base}/v1/shops/recommend"))

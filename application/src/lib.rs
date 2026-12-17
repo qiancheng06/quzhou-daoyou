@@ -553,7 +553,7 @@ impl SanGuaiServices {
         // 未命中返回 None，原三级问答链（kb/ai/fallback）原样执行，铁律不变。
         if context == "visitor" && RecommendationService::is_recommend_intent(message) {
             let shops = self.shops.list_shops();
-            if let Some((text, cards)) =
+            if let Some((text, cards, images)) =
                 RecommendationService::answer(&shops, monster_id, message)
             {
                 let topic = TopicService::classify(message);
@@ -580,6 +580,7 @@ impl SanGuaiServices {
                     session_id: session_id.map(str::to_string),
                     topic: Some(topic.to_string()),
                     cards,
+                    images,
                 };
             }
         }
@@ -653,6 +654,7 @@ impl SanGuaiServices {
             session_id: session_id.map(str::to_string),
             topic: Some(topic.to_string()),
             cards: Vec::new(),
+            images: Vec::new(),
         };
         resp
     }

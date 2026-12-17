@@ -2981,6 +2981,7 @@ dependencies = [
  "sanguai-infrastructure",
  "sanguai-ui",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

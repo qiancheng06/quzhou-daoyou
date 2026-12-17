@@ -100,7 +100,7 @@
 | 方法 | 路径（相对） | 说明 | `data` |
 | --- | --- | --- | --- |
 | GET | `/ping` | 连通性 | `{ok, service}` |
-| POST | `/chat` | 提问 `{context: visitor\|shop, shop_id?, monster, message}` | `{answer, source: kb\|ai\|fallback, suggestions}` |
+| POST | `/chat` | 提问 `{context: visitor\|shop, shop_id?, monster, message}` | `{answer, source: kb\|ai\|fallback\|recommend, suggestions, cards?, images?}`；`images` 为扁平图片数组（v0.8.1 新增，旧客户端可忽略）：`[{url: "/api/dishes/.. 或 /api/media/..", caption: 菜名/说明, type: "image"\|"video"}]`，最多 6 条，均为本服务真实可 GET 地址（无图则空数组，绝不编造） |
 | GET | `/shops` | 店铺公开列表 | `[ShopSummary]` |
 | POST | `/shops` | 雇小妖注册 | `Shop` |
 | GET | `/shops/{id}` | 一家店的完整数据 | `Shop` |

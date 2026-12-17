@@ -34,3 +34,4 @@ sanguai-domain = { path = "../domain" }
 sanguai-application = { path = "../application" }
 sanguai-infrastructure = { path = "../infrastructure" }
 sanguai-ui = { path = "../ui" }
+ureq = { version = "2", features = ["tls"] }

@@ -15,8 +15,8 @@ pub mod input_mode;
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle};
 use sanguai_domain::{
-    ChatMessage, Monster, MonsterCount, QaEntry, RecommendCard, Role, StatsToday, StoreError,
-    StoreErrorCode, WeeklyAggregate,
+    ChatMessage, ImageRef, Monster, MonsterCount, QaEntry, RecommendCard, Role, StatsToday,
+    StoreError, StoreErrorCode, WeeklyAggregate,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -281,6 +281,17 @@ pub fn load_texture(
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
     let color = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba.into_raw());
     Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+/// v0.8.1：从网络字节解码纹理（游客端拉回复 JSON 里的 images 用）。
+/// 与 [`load_texture`] 同一套解码/缩放逻辑；失败返回 None，调用方降级占位框。
+pub fn load_texture_from_bytes(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+    max_dim: u32,
+) -> Option<TextureHandle> {
+    load_texture(ctx, name, bytes, max_dim)
 }
 
 /// 三只小妖的静态图 + 动画帧纹理。
@@ -1607,6 +1618,9 @@ pub struct ChatState {
     /// 只用于界面展示（卡片随消息渲染在消息流末尾），不写进持久化的消息里；
     /// 重新打开会话时消息文字仍在，卡片可再问一次即得。
     pub cards: Vec<RecommendCard>,
+    /// 最近一条回复的扁平图片数组（契约 `ChatResponse.images`，v0.8.1）。
+    /// 游客端拿 JSON 后直接把图内联刷在对话里；旧版纯文本回复为空数组。
+    pub images: Vec<ImageRef>,
 }
 
 pub enum ChatAction {
@@ -1669,6 +1683,11 @@ pub fn chat_history_sized(
             // 推荐卡：只跟在最后一条 bot 消息之后（对应最近一次推荐回复）。
             if !state.cards.is_empty() && state.msgs.last().map(|m| m.role == Role::Bot).unwrap_or(false) {
                 recommend_cards(ui, &state.cards, dishes);
+            }
+            // v0.8.1 扁平图片数组：回复 JSON 里的 images 直接内联刷出来，
+            // 顺序与文案对应；单张加载失败显示占位框 + 文件名提示，不空白。
+            if !state.images.is_empty() && state.msgs.last().map(|m| m.role == Role::Bot).unwrap_or(false) {
+                answer_images(ui, &state.images, dishes);
             }
             if thinking {
                 ui.horizontal(|ui| {
@@ -1754,6 +1773,57 @@ pub fn recommend_cards(ui: &mut egui::Ui, cards: &[RecommendCard], dishes: &Hash
                 });
             });
         ui.add_space(SP2);
+    }
+}
+
+/// v0.8.1：渲染回复 JSON 里的扁平图片数组（`ChatResponse.images`）。
+///
+/// * 图片：内联直出（用户不用点链接、零配置）；
+/// * 视频条目（kind=video）：本客户端内嵌渲染不做流媒体播放，降级为
+///   「视频素材」提示行 + URL——诚实展示而非黑块（服务端 Range 播放留给后续）；
+/// * 单张加载失败（纹理表里查不到）：占位框 + 文件名提示，**不能整条消息空白**；
+/// * 旧版纯文本回复（images 为空）完全不进本函数，行为不变。
+pub fn answer_images(ui: &mut egui::Ui, images: &[ImageRef], dishes: &HashMap<String, TextureHandle>) {
+    ui.add_space(SP1);
+    for img in images {
+        if img.kind == "video" {
+            // 视频直出（后续版本接流媒体）；先给可读提示行，不装图片。
+            ui.label(
+                RichText::new(format!("▶ 视频素材：{}", img.caption.as_str()))
+                    .size(T_AUX)
+                    .color(C_TEAL),
+            );
+            continue;
+        }
+        // /api/dishes/<file> → 文件名；/api/media/... → 路径尾段（展示用）。
+        let file_name = img
+            .url
+            .rsplit('/')
+            .next()
+            .unwrap_or(&img.url)
+            .to_string();
+        let key = img.url.split("?").next().unwrap_or("").to_string();
+        ui.horizontal(|ui| {
+            if let Some(tex) = dishes.get(&key) {
+                ui.add(egui::Image::from_texture(tex).max_width(160.0));
+            } else {
+                // 兜底：占位框 + 文件名，证明「有这张图但没刷出来」而不是空白。
+                let (r, _) = ui.allocate_exact_size(egui::vec2(120.0, 74.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, egui::Rounding::same(R_XS), C_IMG_BG);
+                ui.painter().rect_stroke(r, egui::Rounding::same(R_XS), egui::Stroke::new(1.0, C_LINE));
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    file_name.as_str(),
+                    egui::FontId::new(T_AUX, egui::FontFamily::Proportional),
+                    C_GREY,
+                );
+            }
+            if !img.caption.is_empty() {
+                ui.label(RichText::new(&img.caption).size(T_AUX).color(C_GREY));
+            }
+        });
+        ui.add_space(SP1);
     }
 }
 

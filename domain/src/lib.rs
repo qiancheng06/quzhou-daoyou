@@ -171,6 +171,54 @@ impl MediaItem {
         m.poster = self.poster.as_deref().map(Self::served).filter(|s| !s.is_empty());
         m
     }
+
+    /// 转为回答 JSON 里的扁平图片引用（kind 默认 image；path 需已是 served 地址）。
+    pub fn to_image_ref(&self) -> ImageRef {
+        ImageRef {
+            url: self.path.clone(),
+            caption: self.caption.clone().unwrap_or_default(),
+            kind: if self.kind.is_empty() { "image".into() } else { self.kind.clone() },
+        }
+    }
+}
+
+/// 图片引用（v0.8.1）：回答 JSON 里的扁平图片数组元素，客户端拿到即可直出。
+///
+/// 铁律：
+/// * `url` 只能是真实登记过的静态资源地址（`/api/dishes/<file>` 或
+///   `/api/media/<repo 相对路径>`），**没有图就不给地址**——绝不编造 URL；
+/// * 数量上限 [`MAX_IMAGES_PER_ANSWER`]（6 张），防止一条回复拖死客户端；
+/// * 单张加载失败时客户端降级为占位框 + 文件名提示，不许整条消息空白。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ImageRef {
+    /// 客户端可直接 GET 的地址（本服务相对路径或 http(s)）。
+    pub url: String,
+    /// 一句话说明 / 菜名（展示在图旁）。
+    #[serde(default)]
+    pub caption: String,
+    /// `image` | `video`（视频直出，客户端先显 poster 避免黑块）。
+    #[serde(rename = "type", default)]
+    pub kind: String,
+}
+
+/// 单条回答允许携带的图片/视频数量上限。
+pub const MAX_IMAGES_PER_ANSWER: usize = 6;
+
+impl ImageRef {
+    /// 校验并构造：空白 URL 丢弃（不编造地址），超过上限截断，kind 补默认值。
+    pub fn collect_all(served: impl IntoIterator<Item = ImageRef>) -> Vec<ImageRef> {
+        served
+            .into_iter()
+            .filter(|m| !m.url.trim().is_empty())
+            .take(MAX_IMAGES_PER_ANSWER)
+            .map(|mut m| {
+                if m.kind.is_empty() {
+                    m.kind = "image".into();
+                }
+                m
+            })
+            .collect()
+    }
 }
 
 /// 店铺（聚合根）：店名、值班小妖、类型与自有问答集。
@@ -847,12 +895,13 @@ impl RecommendationService {
         hits
     }
 
-    /// 组装推荐回复：文本 + 店铺卡。无命中返回 `None`（交回原有问答链路兜底）。
+    /// 组装推荐回复：文本 + 店铺卡 + 扁平图片数组。无命中返回 `None`
+    /// （交回原有问答链路兜底）。
     pub fn answer(
         shops: &[Shop],
         monster_id: &str,
         message: &str,
-    ) -> Option<(String, Vec<RecommendCard>)> {
+    ) -> Option<(String, Vec<RecommendCard>, Vec<ImageRef>)> {
         let hits = Self::recall(shops, message);
         if hits.is_empty() {
             return None;
@@ -872,6 +921,30 @@ impl RecommendationService {
                 sponsored: h.shop.sponsored,
             })
             .collect();
+        // 扁平图片数组：招牌菜（/api/dishes/<file>）+ 各卡已 served 的媒体，
+        // 与文案同序；只收真实登记文件，空白地址丢弃，≤6 截断。
+        let mut flat: Vec<ImageRef> = Vec::new();
+        for h in &hits {
+            for d in &h.shop.signature {
+                if !d.image.trim().is_empty() {
+                    flat.push(ImageRef {
+                        url: format!("/api/dishes/{}", d.image.trim()),
+                        caption: if d.note.is_empty() { d.name.clone() } else { d.name.clone() },
+                        kind: "image".into(),
+                    });
+                }
+            }
+            for m in h.shop.sorted_media() {
+                let served = m.served_copy();
+                if served.kind == "video" {
+                    // 视频直出：URL 指向 /api/media/...，poster 由卡片层带出。
+                    flat.push(served.to_image_ref());
+                } else if served.kind == "image" {
+                    flat.push(served.to_image_ref());
+                }
+            }
+        }
+        let images = ImageRef::collect_all(flat);
         // 文本：店名 + 命中理由 + 招牌菜；推广店必须带「推广」字样。
         let mut lines: Vec<String> = Vec::new();
         for h in &hits {
@@ -910,7 +983,7 @@ impl RecommendationService {
         } else {
             ""
         };
-        Some((format!("{intro}{}\n{}", lines.join("；"), tail), cards))
+        Some((format!("{intro}{}\n{}", lines.join("；"), tail), cards, images))
     }
 }
 
@@ -1246,7 +1319,7 @@ mod recommendation_tests {
         let hits = RecommendationService::recall(&shops, "哪家有情调");
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].shop.id, "b", "推广加权只影响排序");
-        let (text, cards) = RecommendationService::answer(&shops, "dujiao", "哪家有情调").unwrap();
+        let (text, cards, images) = RecommendationService::answer(&shops, "dujiao", "哪家有情调").unwrap();
         assert!(text.contains("[推广]"), "推广必须可见标注：{text}");
         assert!(cards.iter().any(|c| c.sponsored));
     }
@@ -1306,7 +1379,7 @@ mod recommendation_tests {
         assert_eq!(roles, vec!["门头", "环境", "菜品", "宣传片"]);
         assert_eq!(s.media[0].role.as_deref(), Some("宣传片"), "原始数组不该被改动");
 
-        let (_, cards) = RecommendationService::answer(&[s], "dujiao", "哪家有情调").unwrap();
+        let (_, cards, images) = RecommendationService::answer(&[s], "dujiao", "哪家有情调").unwrap();
         let media = &cards[0].media;
         assert_eq!(media[0].path, "/api/media/assets/dishes/douding.png");
         assert_eq!(media[3].path, "/api/media/assets/media/demo.mp4");
@@ -1315,6 +1388,38 @@ mod recommendation_tests {
             Some("/api/media/assets/dishes/youzha.png"),
             "视频封面也要换成可请求地址"
         );
+        // v0.8.1：扁平图片数组 —— 招牌菜 /api/dishes/*，媒体 /api/media/*，
+        // 顺序与文案对应；视频条目 kind=video。
+        assert!(images.iter().any(|r| r.url == "/api/dishes/santouyizhang.png"));
+        assert!(images.iter().any(|r| r.url == "/api/media/assets/media/demo.mp4" && r.kind == "video"));
+        assert!(images.iter().all(|r| !r.url.is_empty()), "不给空地址");
+    }
+
+    #[test]
+    fn images_empty_when_no_media_and_no_dish_image() {
+        // 没有图就一个地址都不给 —— 绝不编造 URL。
+        let mut s = shop("a", "无情调可言", vec!["有情调"], false);
+        s.signature = vec![DishCard { name: "无图菜".into(), image: String::new(), note: String::new() }];
+        s.media = Vec::new();
+        let (_, _, images) = RecommendationService::answer(&[s], "dujiao", "哪家有情调").unwrap();
+        assert!(images.is_empty(), "无图时 images 必须为空：{images:?}");
+    }
+
+    #[test]
+    fn images_truncated_to_six() {
+        // 数量上限：单条回答 ≤6 张，防拖死客户端。
+        let mut s = shop("a", "图多馆", vec!["有情调"], false);
+        s.media = (0..9)
+            .map(|i| MediaItem {
+                kind: "image".into(),
+                path: format!("assets/dishes/douding.png?i={i}"),
+                poster: None,
+                caption: None,
+                role: Some("环境".into()),
+            })
+            .collect();
+        let (_, _, images) = RecommendationService::answer(&[s], "dujiao", "哪家有情调").unwrap();
+        assert!(images.len() <= MAX_IMAGES_PER_ANSWER, "图片数量超上限：{}", images.len());
     }
 
     #[test]
@@ -1379,6 +1484,11 @@ pub struct ChatResponse {
     /// 店名/招牌菜图/推广角标；其余情况为空数组）。
     #[serde(default)]
     pub cards: Vec<RecommendCard>,
+    /// 扁平图片数组（v0.8.1）：客户端拿到即可内联直出，顺序与文案对应。
+    /// 只收知识库登记过的真实文件，无图为空数组（不给假地址）。
+    /// 旧客户端忽略本字段不受影响（serde default + 只增不改）。
+    #[serde(default)]
+    pub images: Vec<ImageRef>,
 
 }
 

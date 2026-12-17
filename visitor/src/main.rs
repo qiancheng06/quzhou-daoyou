@@ -233,6 +233,10 @@ struct Pending {
     err: Option<String>,
 }
 
+/// v0.8.1：图片字节回传（后台线程 → 主线程）。
+/// `Ok(bytes)` 解码为纹理内联直出；`Err` 降级为占位框 + 文件名提示。
+type ImageFetch = (String, String, Result<Vec<u8>, String>); // (sess, url, bytes)
+
 /// 会话元信息：id（`sess-<秒>`）决定排序与「新对话在上」，monster 决定头像。
 #[derive(Clone)]
 struct SessionMeta {
@@ -375,6 +379,11 @@ struct VisitorApp {
     handoff_inflight: bool,
     next_handoff_poll: f64,
     /// 还能问几次（服务端只下发 `{remaining}`；界面只说次，不暴露内部计数）。
+    /// v0.8.1 扁平图片数组：回复里的 images 由后台线程拉字节回主线程，
+    /// 主线程解码成 egui 纹理后内联刷在对话里（拉不到 → 占位框 + 文件名）。
+    images_tx: Sender<ImageFetch>,
+    images_rx: Receiver<ImageFetch>,
+    images_inflight: std::collections::HashSet<String>,
     quota: Option<sanguai_infrastructure::api_contract::VisitorQuotaView>,
     quota_tx: Sender<sanguai_infrastructure::api_contract::VisitorQuotaView>,
     quota_rx: Receiver<sanguai_infrastructure::api_contract::VisitorQuotaView>,
@@ -424,6 +433,36 @@ fn resolve_input_decision() -> (InputMode, imode::Decision) {
         imode::Probe::Unsupported
     };
     (mode, imode::decide(platform, mode, &probe))
+}
+
+/// v0.8.1：拉取回复 JSON 里的图片字节（`/api/dishes/<file>` 或 `/api/media/...`）。
+///
+/// 只允许**相对路径**（拼到后台 base_url 上）——外站地址不拉，防止借客户端刷流量；
+/// 超时 10s；失败返回 Err（渲染层降级占位框 + 文件名，绝不让整条消息空白）。
+fn fetch_image_bytes(conn: &sanguai_infrastructure::ConnConfig, url: &str) -> Result<Vec<u8>, String> {
+    let u = url.trim();
+    if u.is_empty() || u.starts_with("http://") || u.starts_with("https://") {
+        return Err(format!("仅支持本服务相对路径：{u}"));
+    }
+    if !u.starts_with('/') {
+        return Err(format!("必须是 / 开头的站内地址：{u}"));
+    }
+    let full = format!("{}{}", conn.base_url.trim_end_matches('/'), u);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    let resp = agent
+        .get(&full)
+        .set("X-App-Token", &conn.token)
+        .call()
+        .map_err(|e| e.to_string())?;
+    let mut bytes: Vec<u8> = Vec::new();
+    use std::io::Read;
+    resp.into_reader()
+        .take(8 * 1024 * 1024) // 超大文件直接截断（上限 8MB），防拖死客户端
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 fn now_secs() -> f64 {
@@ -556,6 +595,7 @@ impl VisitorApp {
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let (images_tx, images_rx) = std::sync::mpsc::channel::<ImageFetch>();
         let (ping_tx, ping_rx) = std::sync::mpsc::channel::<bool>();
         let (handoff_tx, handoff_rx) = std::sync::mpsc::channel();
         let (quota_tx, quota_rx) = std::sync::mpsc::channel();
@@ -637,6 +677,9 @@ impl VisitorApp {
             prefs: pf,
             guide_open: first_run,
             online: false,
+            images_tx,
+            images_rx,
+            images_inflight: std::collections::HashSet::new(),
             ping_tx,
             ping_rx,
             ping_inflight: false,
@@ -1503,6 +1546,7 @@ impl VisitorApp {
                                 session_id: None,
                                 topic: None,
                                 cards: Vec::new(),
+                                images: Vec::new(),
                             },
                             false,
                         )
@@ -1688,6 +1732,27 @@ impl VisitorApp {
                 st.last_meta = Some((p.resp.topic.clone(), p.resp.session_id.clone()));
                 // 契约 ChatResponse.cards：推荐回复的店铺卡（仅本次回复有效，随消息渲染）。
                 st.cards = p.resp.cards.clone();
+                // 契约 ChatResponse.images（v0.8.1）：扁平图片数组，内联直出。
+                st.images = p.resp.images.clone();
+            }
+            // 图片拉取：在线时把 images 里没缓存的 URL 交给后台线程 GET 字节；
+            // 离线兜底走内嵌白名单（dishes_tex），拉不到自然降级占位框。
+            if !p.offline && !p.resp.images.is_empty() {
+                for img in &p.resp.images {
+                    if img.kind == "video" || img.url.trim().is_empty() {
+                        continue;
+                    }
+                    let key = format!("{}|{}", sess, img.url);
+                    if self.images_inflight.insert(key.clone()) {
+                        let conn = self.conn();
+                        let tx = self.images_tx.clone();
+                        let url = img.url.clone();
+                        std::thread::spawn(move || {
+                            let bytes = fetch_image_bytes(&conn, &url);
+                            let _ = tx.send((key, url, bytes));
+                        });
+                    }
+                }
             }
             self.push_bot(&sess, p.resp.answer.clone(), Some(tag.to_string()));
             // 计时起点 = 这句回答**完成**的时刻（不是发问时刻）。
@@ -1695,6 +1760,28 @@ impl VisitorApp {
             if sess == self.cur_sess {
                 self.ctx_answered_at = Some(now_secs());
             }
+        }
+    }
+
+    /// v0.8.1：图片字节到达 → 解码成 egui 纹理，塞进 `dishes_tex`
+    /// （键 = 完整 URL，与 `answer_images` 的查表键一致）。
+    /// 解码失败/空字节 → 不放纹理，渲染层自动降级占位框 + 文件名。
+    fn poll_images(&mut self, ctx: &egui::Context) {
+        while let Ok((key, url, bytes)) = self.images_rx.try_recv() {
+            self.images_inflight.remove(&key);
+            match bytes {
+                Ok(b) if !b.is_empty() => {
+                    let name = format!("img-{}", key.replace(['|', '/', '.', ':', '?'], "-"));
+                    if let Some(tex) = kit::load_texture_from_bytes(ctx, &name, &b, 420) {
+                        self.assets.dishes_tex.insert(url, tex);
+                    } else {
+                        applog::warn("图片", format!("解码失败（将显示占位框）：{url}"));
+                    }
+                }
+                Ok(_) => applog::warn("图片", format!("空响应（将显示占位框）：{url}")),
+                Err(e) => applog::warn("图片", format!("拉取失败（将显示占位框）：{url} {e}")),
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -2313,6 +2400,7 @@ impl VisitorApp {
 impl eframe::App for VisitorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.poll_images(ctx);
         self.poll_ping(ctx);
         self.poll_quota(ctx);
         self.poll_handoff(ctx);
