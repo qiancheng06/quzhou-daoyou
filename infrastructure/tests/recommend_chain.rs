@@ -7,6 +7,7 @@
 //! 3. 未命中（没有店铺标签匹配时）→ 回复走原有三级链（fallback），不硬凑推荐；
 //! 4. 非推荐类问题（如江郎山门票）→ 原知识库链路不受影响；
 //! 5. GET /shops/recommend?q=... 端点与 GET /dishes/<file> 静态图。
+#![cfg(feature = "http-server")]
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
