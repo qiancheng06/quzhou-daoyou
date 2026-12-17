@@ -630,8 +630,12 @@ jobs:
           for t in api_contract support_billing funnel_order funnel_metrics redact_counter \
                    routes_contract port_config admin_api traces recommend_chain; do
             echo "==== cargo test --test $t ===="
+            # recommend_chain 里的 ==== EVIDENCE 行是交付取证（真实 HTTP 状态/头），
+            # 必须 --nocapture 才会进 CI 日志；其他测试保持安静。
+            extra=""
+            [ "$t" = recommend_chain ] && extra="--nocapture"
             set +e
-            cargo test -p sanguai-infrastructure --test "$t" --features http-server -- --test-threads=1 2>&1 | tee "/tmp/linux_$t.log"
+            cargo test -p sanguai-infrastructure --test "$t" --features http-server -- --test-threads=1 $extra 2>&1 | tee "/tmp/linux_$t.log"
             code=${PIPESTATUS[0]}
             set -e
             if [ "$code" -ne 0 ]; then
