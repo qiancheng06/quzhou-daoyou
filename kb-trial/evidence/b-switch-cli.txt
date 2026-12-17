@@ -1,0 +1,62 @@
+== B2 命令行/首次引导实测（2026-12-17T15:38:36+08:00） ==
+
+-- 无 local.json 时首次运行，按提示填 baseURL/模型/环境变量名 --
+首次使用：先选一个回答平台。知识库、提示词、输出格式都一样，只换传输层。
+  1) DeepSeek 官方（推荐，需要 DEEPSEEK_API_KEY）
+  2) 任意 OpenAI 兼容平台 / 中转 / 自建网关（自己填 baseURL 和模型名）
+  3) Ollama 本地（需要先 ollama serve 并 pull 模型）
+  4) 先不联网，用离线模板
+请选择 1-4（默认 1）：平台 baseURL（OpenAI 兼容，通常以 /v1 结尾）：模型名（平台文档里写的那个）：读 key 的环境变量名（不需要鉴权就留空）（默认 CUSTOM_API_KEY）：提醒：还没设置 MY_KEY。运行前 export 一下（不要写进仓库）。
+已选择自定义 OpenAI 兼容平台。
+exit=0
+
+-- 写入的 local.json（key 只记环境变量名，不记值） --
+{
+  "provider": "custom",
+  "overrides": {
+    "custom": {
+      "base_url": "https://relay.example.com/v1",
+      "model": "my-model",
+      "api_key_env": "MY_KEY"
+    }
+  }
+}
+
+-- --list --
+当前 provider：offline
+可选平台（* 为当前）：
+* offline   离线模板（不联网） — 不联网，模板拼接
+  deepseek  DeepSeek 官方 — https://api.deepseek.com  model=deepseek-chat  key=$DEEPSEEK_API_KEY
+  openai    OpenAI 官方 — https://api.openai.com/v1  model=gpt-4o-mini  key=$OPENAI_API_KEY
+  ollama    Ollama 本地 — http://127.0.0.1:11434/v1  model=qwen2.5:7b  无需 key
+  gateway   Anthropic 兼容网关（旧） — http://127.0.0.1:8648/api/ekko-studio/models  model=deepseek-v4.1-flash  key=$ANTHROPIC_API_KEY
+  custom    自定义 OpenAI 兼容平台 — (待填 base_url)  model=(待填 model)  key=$CUSTOM_API_KEY
+
+切换：python3 -I switch_model.py --provider <名字>
+临时改地址/模型：--set-base-url <地址> --set-model <模型名>
+
+-- 旧简写：switch_model.py deepseek --
+已切换：offline → deepseek
+当前 provider：deepseek（DeepSeek 官方）
+base_url：https://api.deepseek.com
+model：deepseek-chat
+key 环境变量：DEEPSEEK_API_KEY（未设置；脚本不读取值、不打印 key）
+
+用 --list 看全部平台；用 --provider <名字> 切换。
+
+-- 非法 baseURL 会被拒绝 --
+错误：base_url 必须以 http:// 或 https:// 开头。
+exit=2
+
+-- 未知平台会列出可选值 --
+未知 provider：nope；可选：offline, deepseek, openai, ollama, gateway, custom
+用 python3 -I switch_model.py --list 查看平台配置。
+exit=2
+
+-- 恢复本机为 offline --
+当前 provider：offline（离线模板（不联网））
+base_url：（未填）
+model：（未填）
+key：该平台无需 key
+
+用 --list 看全部平台；用 --provider <名字> 切换。

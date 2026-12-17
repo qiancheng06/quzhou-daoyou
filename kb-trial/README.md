@@ -76,6 +76,7 @@ python3 -I switch_model.py --clear-overrides --provider custom
 - 第二个 OpenAI 兼容端点：环境里没有 Ollama，Studio 网关的 OpenAI 路径返回 401，
   因此用 `/tmp` 下的本地 OpenAI→Anthropic 转换代理（上游是真实网关模型）验证，`ask.py` 零改动跑通 200 / 11.6s，
   见 `evidence/b-compat-matrix.txt`；这是本地兼容性代理，不是 Ollama、也不是公网中转；
+- `switch_model.py` 的首次交互引导、`--list`、旧简写、非法地址/未知平台报错都已实跑，见 `evidence/b-switch-cli.txt`；
 - 输出 schema：`validate_output.py` 对上面两份真实输出都通过（含图片/视频路径存在性检查）。
 
 ### 输出格式校验

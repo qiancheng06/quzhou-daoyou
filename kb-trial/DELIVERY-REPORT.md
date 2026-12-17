@@ -49,7 +49,7 @@ G 项新增商家多图/视频宣传位、`/api/media/*` 白名单静态服务�
 | `switch_model.py --provider` / `--list` | ✅ | `--list` 输出见 README；CLI 已实跑 |
 | `--set-base-url` / `--set-model` 临时覆盖 | ✅ 写入 `local.json`（gitignore），不改 `providers.toml` | 实跑 `custom` 指向本地代理 |
 | 保留 `switch_model.py deepseek` 简写 | ✅ 实跑 `custom → deepseek` | 本轮终端记录 |
-| 首次使用交互式引导 | ✅ 无参数运行进入 1=DeepSeek / 2=自定义 / 3=Ollama / 4=offline 引导 | `switch_model.py:interactive_setup` |
+| 首次使用交互式引导 | ✅ 无 `local.json` 时进入 1=DeepSeek / 2=自定义 / 3=Ollama / 4=offline 引导，按提示填 baseURL/模型/key 变量名 | `evidence/b-switch-cli.txt` |
 | 所有平台共用同一套人设/知识库/输出 schema | ✅ 切换只换 transport；prompt、检索、cards 均未分叉 | `ai.answer` 共用 `PROMPT_PATH` |
 | DeepSeek 官方实测 | ✅ 见「追加 A」 | `evidence/a-deepseek-*` |
 | 第二个 OpenAI 兼容端点实测 | ✅ 本地转换代理 `custom` profile，HTTP 200 / 11.6s / validator 0 错 | `evidence/b-compat-matrix.txt`、`b-custom-endpoint-ask.json` |
