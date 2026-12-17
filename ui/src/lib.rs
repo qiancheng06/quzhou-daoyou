@@ -15,8 +15,8 @@ pub mod input_mode;
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle};
 use sanguai_domain::{
-    ChatMessage, Monster, MonsterCount, QaEntry, Role, StatsToday, StoreError, StoreErrorCode,
-    WeeklyAggregate,
+    ChatMessage, Monster, MonsterCount, QaEntry, RecommendCard, Role, StatsToday, StoreError,
+    StoreErrorCode, WeeklyAggregate,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -28,6 +28,18 @@ pub static IMG_DUJIAO: &[u8] = include_bytes!("../../assets/dujiao.png");
 pub static IMG_BAIBU: &[u8] = include_bytes!("../../assets/baibu.png");
 pub static IMG_YAGUAI: &[u8] = include_bytes!("../../assets/yaguai.png");
 pub static IMG_GROUP: &[u8] = include_bytes!("../../assets/group.png");
+
+// 招牌菜占位图（与后台 /dishes/<file> 同一套白名单；换真图 = 替换同名文件重编译）。
+pub static DISH_IMAGES: &[(&str, &[u8])] = &[
+    ("santouyizhang.png", include_bytes!("../../assets/dishes/santouyizhang.png")),
+    ("youzha.png", include_bytes!("../../assets/dishes/youzha.png")),
+    ("xiaolongkui.png", include_bytes!("../../assets/dishes/xiaolongkui.png")),
+    ("mifengguo.png", include_bytes!("../../assets/dishes/mifengguo.png")),
+    ("shiliu.png", include_bytes!("../../assets/dishes/shiliu.png")),
+    ("qingmingguo.png", include_bytes!("../../assets/dishes/qingmingguo.png")),
+    ("douding.png", include_bytes!("../../assets/dishes/douding.png")),
+    ("xiangcha.png", include_bytes!("../../assets/dishes/xiangcha.png")),
+];
 
 // ---------------- 配色 ----------------
 pub const C_BG: Color32 = Color32::from_rgb(0xF7, 0xF2, 0xE7);
@@ -282,6 +294,8 @@ pub struct Assets {
     pub frames_tex: HashMap<String, Vec<TextureHandle>>,
     /// 未去背景的原始动画帧，仅作自查/取证用（`SANXIAOYAO_VERIFY=1`）。
     pub frames_raw: HashMap<String, usize>,
+    /// 招牌菜图（key = 图片文件名，如 santouyizhang.png）。
+    pub dishes_tex: HashMap<String, TextureHandle>,
 }
 
 impl Assets {
@@ -373,10 +387,23 @@ impl Assets {
             "素材",
             format!("头像加载完成：立绘 {ok_avatars}/3，动画 {ok_frames}/3 组"),
         );
+        // 招牌菜图：解码失败只跳过那一张（卡片渲染时显示占位文字）。
+        let mut dishes_tex = HashMap::new();
+        for (name, bytes) in DISH_IMAGES {
+            if let Some(t) = load_texture(ctx, name, bytes, 320) {
+                dishes_tex.insert(name.to_string(), t);
+            } else {
+                sanguai_infrastructure::applog::warn(
+                    "素材",
+                    format!("招牌菜图解码失败：{name}（卡片用文字占位）"),
+                );
+            }
+        }
         Self {
             tex,
             frames_tex,
             frames_raw,
+            dishes_tex,
         }
     }
 
@@ -1576,6 +1603,10 @@ pub struct ChatState {
     /// 最近一条回复的元信息（契约 `ChatResponse.topic` / `session_id`）。
     /// 只用于界面展示，不写进持久化的消息里。
     pub last_meta: Option<(Option<String>, Option<String>)>,
+    /// 最近一条推荐回复的店铺卡（契约 `ChatResponse.cards`）。
+    /// 只用于界面展示（卡片随消息渲染在消息流末尾），不写进持久化的消息里；
+    /// 重新打开会话时消息文字仍在，卡片可再问一次即得。
+    pub cards: Vec<RecommendCard>,
 }
 
 pub enum ChatAction {
@@ -1596,7 +1627,17 @@ pub fn chat_history(
     thinking: bool,
     reserve_bottom: f32,
 ) {
-    chat_history_sized(ui, id_salt, state, avatar, thinking, reserve_bottom, T_BODY, 24.0);
+    chat_history_sized(
+        ui,
+        id_salt,
+        state,
+        avatar,
+        thinking,
+        reserve_bottom,
+        T_BODY,
+        24.0,
+        &HashMap::new(),
+    );
 }
 
 /// 同 [`chat_history`]，但正文按给定字号 / 行高渲染。
@@ -1613,6 +1654,7 @@ pub fn chat_history_sized(
     reserve_bottom: f32,
     body: f32,
     line_h: f32,
+    dishes: &HashMap<String, TextureHandle>,
 ) {
     egui::ScrollArea::vertical()
         .id_salt(format!("scroll-{id_salt}"))
@@ -1623,6 +1665,10 @@ pub fn chat_history_sized(
             ui.add_space(SP1);
             for msg in &state.msgs {
                 msg_row_sized(ui, avatar, msg, body, line_h);
+            }
+            // 推荐卡：只跟在最后一条 bot 消息之后（对应最近一次推荐回复）。
+            if !state.cards.is_empty() && state.msgs.last().map(|m| m.role == Role::Bot).unwrap_or(false) {
+                recommend_cards(ui, &state.cards, dishes);
             }
             if thinking {
                 ui.horizontal(|ui| {
@@ -1638,6 +1684,77 @@ pub fn chat_history_sized(
                 ui.add_space(SP2);
             }
         });
+}
+
+/// 渲染最近一条推荐回复的店铺卡（消息流末尾）。
+/// `dishes`：招牌菜图纹理表（Assets::dishes_tex），缺图自动降级为文字占位。
+/// sponsored=true 的卡片必须显示「推广」角标——与后台铁律一致，不伪装普通推荐。
+pub fn recommend_cards(ui: &mut egui::Ui, cards: &[RecommendCard], dishes: &HashMap<String, TextureHandle>) {
+    for c in cards {
+        egui::Frame::none()
+            .fill(C_CARD)
+            .stroke(egui::Stroke::new(1.0_f32, C_LINE))
+            .rounding(egui::Rounding::same(R_MD))
+            .inner_margin(egui::Margin::symmetric(SP3, SP2))
+            .show(ui, |ui| {
+                ui.set_max_width((ui.available_width() * 0.86).max(240.0));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&c.name).size(T_BODY).color(C_INK).strong());
+                        if c.sponsored {
+                            let badge = egui::Frame::none()
+                                .fill(C_TEAL)
+                                .rounding(egui::Rounding::same(R_XS))
+                                .inner_margin(egui::Margin::symmetric(6.0, 2.0));
+                            badge.show(ui, |ui| {
+                                ui.label(RichText::new("推广").size(T_AUX).color(Color32::WHITE));
+                            });
+                        }
+                    });
+                    if let Some(b) = &c.blurb {
+                        ui.label(RichText::new(b).size(T_AUX).color(C_GREY));
+                    }
+                    if !c.tags.is_empty() {
+                        ui.label(RichText::new(format!("标签：{}", c.tags.join("、"))).size(T_AUX).color(C_GREY));
+                    }
+                    // 招牌菜：图 + 菜名 + 一句话卖点
+                    for d in &c.signature {
+                        ui.add_space(SP1);
+                        ui.horizontal(|ui| {
+                            let img_w = 96.0f32;
+                            if let Some(tex) = dishes.get(&d.image) {
+                                ui.add(egui::Image::from_texture(tex).max_width(96.0));
+                            } else {
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(img_w, 60.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter()
+                                    .rect_filled(r, egui::Rounding::same(R_XS), C_IMG_BG);
+                                ui.painter().text(
+                                    r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    d.name.as_str(),
+                                    egui::FontId::new(T_AUX, egui::FontFamily::Proportional),
+                                    C_GREY,
+                                );
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&d.name).size(T_BODY).color(C_INK));
+                                ui.label(RichText::new(&d.note).size(T_AUX).color(C_GREY));
+                            });
+                        });
+                    }
+                    if let Some(a) = &c.address {
+                        ui.label(RichText::new(format!("位置：{a}")).size(T_AUX).color(C_GREY));
+                    }
+                    if let Some(h) = &c.hours {
+                        ui.label(RichText::new(format!("营业：{h}")).size(T_AUX).color(C_GREY));
+                    }
+                });
+            });
+        ui.add_space(SP2);
+    }
 }
 
 /// 推荐 chips + 快捷 chips + 输入行（不滚动，固定在聊天页底部）。

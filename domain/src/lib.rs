@@ -122,6 +122,63 @@ pub typ: String,
 #[serde(default)]
 pub phone: Option<String>,
 pub qa: Vec<QaEntry>,
+/// 一句话定位 / 推荐语（如“老城河边的小馆，灯一开就有情调”）。
+#[serde(default)]
+pub blurb: Option<String>,
+/// 场景标签：有情调 / 适合约会 / 性价比高 / 本地特色 / 适合带娃 / 适合拍照 等。
+#[serde(default)]
+pub tags: Vec<String>,
+/// 招牌菜列表（菜名 + 图片 + 一句话卖点）。
+#[serde(default)]
+pub signature: Vec<DishCard>,
+/// 店铺位置（只写有据可查的，不编造）。
+#[serde(default)]
+pub address: Option<String>,
+/// 营业时间（同上，以官方公告为准）。
+#[serde(default)]
+pub hours: Option<String>,
+/// 推广位（商业化预留）：默认 false。为 true 时推荐回复必须带「推广」标注，
+/// 只能提升已命中店铺的排序，绝不能把未命中变成命中。
+#[serde(default)]
+pub sponsored: bool,
+}
+
+/// 招牌菜卡（值对象）：菜名、图片资源路径、一句话卖点。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct DishCard {
+/// 菜名。
+pub name: String,
+/// 图片资源名（约定：assets/dishes/ 目录下同名 PNG，HTTP 形如 /dishes/<name>.png）。
+#[serde(default)]
+pub image: String,
+/// 一句话卖点。
+#[serde(default)]
+pub note: String,
+}
+
+/// 推荐结果卡（值对象）：结构化店铺卡，随 ChatResponse 返回给客户端渲染。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RecommendCard {
+pub shop_id: String,
+pub name: String,
+/// 命中的原因（基于真实标签，不编造）。
+pub reason: String,
+/// 一句话定位/推荐语。
+#[serde(default)]
+pub blurb: Option<String>,
+/// 标签（原样透出）。
+#[serde(default)]
+pub tags: Vec<String>,
+/// 招牌菜（含图片资源名）。
+#[serde(default)]
+pub signature: Vec<DishCard>,
+#[serde(default)]
+pub address: Option<String>,
+#[serde(default)]
+pub hours: Option<String>,
+/// 推广标注：为 true 时客户端必须显示「推广」角标。
+#[serde(default)]
+pub sponsored: bool,
 }
 
 /// 店铺公开摘要（值对象）：跨上下文可见的最小字段，不含别家问答内容。
@@ -613,6 +670,167 @@ score: best_score,
 }
 }
 
+/// 推荐领域服务：按场景标签召回店铺，输出结构化店铺卡。
+///
+/// 铁律（与知识库一致，绝不编造）：
+/// 1. 只推荐标签/关键词**真实命中**的店铺，未命中一律返回空（交给原有兜底链路）；
+/// 2. `sponsored` 只能在**已命中**的店铺之间做排序加权，绝不能把未命中变成命中；
+/// 3. 只要推荐结果里有 `sponsored` 店铺，文本必须带「推广」标注，不得伪装成普通推荐。
+pub struct RecommendationService;
+
+/// 标签 → 触发关键词（用户口语 → 档案标签）。同义词都指向真实标签，不自造。
+const TAG_TRIGGERS: &[(&str, &[&str])] = &[
+    ("有情调", &["有情调", "情调", "氛围", "有氛围", "浪漫", "小资"]),
+    ("适合约会", &["约会", "情侣", "对象", "二人世界"]),
+    ("性价比高", &["性价比", "实惠", "便宜", "划算", "省钱", "平价"]),
+    ("本地特色", &["本地", "特色", "地道", "衢州味", "老字号"]),
+    ("适合带娃", &["带娃", "亲子", "孩子", "小孩", "一家人", "全家"]),
+    ("适合拍照", &["拍照", "出片", "打卡", "照片", "好看", "颜值"]),
+];
+
+/// 单家店的召回结果：分数、命中的标签（作为推荐理由，真实可查）。
+#[derive(Clone, Debug)]
+pub struct ShopRecall {
+    pub score: i64,
+    pub matched_tags: Vec<String>,
+    pub shop: Shop,
+}
+
+impl RecommendationService {
+    /// 是否是「推荐类」问题（如“哪家有情调”“性价比高的店”），而非事实问答。
+    pub fn is_recommend_intent(message: &str) -> bool {
+        let m: &str = message;
+        const INTENT_WORDS: &[&str] = &[
+            "推荐", "哪家", "哪一家", "值得吃", "值得去", "有什么店", "有什么馆",
+            "有情调", "情调", "约会", "性价比", "实惠", "带娃", "亲子",
+            "拍照", "出片", "地道", "本地特色", "特色菜", "招牌菜",
+        ];
+        INTENT_WORDS.iter().any(|w| m.contains(w))
+    }
+
+    /// 标签/招牌菜召回：真实命中才计分，返回按（分数、sponsored 加权）排序的 ≤3 家。
+    /// sponsored 加分只作用于已命中店铺，不改变命中与否。
+    pub fn recall(shops: &[Shop], message: &str) -> Vec<ShopRecall> {
+        let mut hits: Vec<ShopRecall> = shops
+            .iter()
+            .filter_map(|s| {
+                let mut score = 0i64;
+                let mut matched: Vec<String> = Vec::new();
+                // 1) 标签直配：问题里出现标签本身。
+                for tag in &s.tags {
+                    if !tag.is_empty() && message.contains(tag.as_str()) && !matched.contains(tag) {
+                        matched.push(tag.clone());
+                        score += 10;
+                    }
+                }
+                // 2) 触发词映射：口语词命中标签。
+                for (tag, words) in TAG_TRIGGERS {
+                    if words.iter().any(|w| message.contains(w)) && s.tags.iter().any(|t| t == tag) {
+                        if !matched.contains(&tag.to_string()) {
+                            matched.push(tag.to_string());
+                        }
+                        score += 8;
+                    }
+                }
+                // 3) 提到招牌菜名（如“哪里能吃三头一掌”）。
+                if s.signature.iter().any(|d| !d.name.is_empty() && message.contains(d.name.as_str())) {
+                    score += 6;
+                    if matched.is_empty() {
+                        matched.push("招牌菜".into());
+                    }
+                }
+                // 4) 提到店名本身（问某家店 → 直接指过去）。
+                if !s.name.is_empty() && message.contains(s.name.as_str()) {
+                    score += 12;
+                    if matched.is_empty() {
+                        matched.push("店铺直寻".into());
+                    }
+                }
+                if score <= 0 || matched.is_empty() {
+                    return None; // 未命中：绝不硬凑。
+                }
+                Some(ShopRecall { score, matched_tags: matched, shop: s.clone() })
+            })
+            .collect();
+        if hits.is_empty() {
+            return hits;
+        }
+        // sponsored 排序加权：仅在同分/近分段提升顺位，且加成幅度小于一档命中分。
+        hits.sort_by(|a, b| {
+            let wa = a.score + if a.shop.sponsored { 3 } else { 0 };
+            let wb = b.score + if b.shop.sponsored { 3 } else { 0 };
+            wb.cmp(&wa).then_with(|| b.shop.sponsored.cmp(&a.shop.sponsored))
+        });
+        hits.truncate(3);
+        hits
+    }
+
+    /// 组装推荐回复：文本 + 店铺卡。无命中返回 `None`（交回原有问答链路兜底）。
+    pub fn answer(
+        shops: &[Shop],
+        monster_id: &str,
+        message: &str,
+    ) -> Option<(String, Vec<RecommendCard>)> {
+        let hits = Self::recall(shops, message);
+        if hits.is_empty() {
+            return None;
+        }
+        let cards: Vec<RecommendCard> = hits
+            .iter()
+            .map(|h| RecommendCard {
+                shop_id: h.shop.id.clone(),
+                name: h.shop.name.clone(),
+                reason: format!("标签匹配：{}", h.matched_tags.join("、")),
+                blurb: h.shop.blurb.clone(),
+                tags: h.shop.tags.clone(),
+                signature: h.shop.signature.clone(),
+                address: h.shop.address.clone(),
+                hours: h.shop.hours.clone(),
+                sponsored: h.shop.sponsored,
+            })
+            .collect();
+        // 文本：店名 + 命中理由 + 招牌菜；推广店必须带「推广」字样。
+        let mut lines: Vec<String> = Vec::new();
+        for h in &hits {
+            let dishes = h
+                .shop
+                .signature
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            let mut line = format!(
+                "{}（{}{}）：{}{}",
+                h.shop.name,
+                h.matched_tags.join("、"),
+                if h.shop.hours.as_deref().map(|x| !x.is_empty()).unwrap_or(false) {
+                    format!("；营业 {}", h.shop.hours.as_deref().unwrap_or(""))
+                } else {
+                    String::new()
+                },
+                h.shop.blurb.as_deref().unwrap_or(""),
+                if dishes.is_empty() { String::new() } else { format!("招牌：{dishes}。") },
+            );
+            if h.shop.sponsored {
+                line = format!("[推广] {line}");
+            }
+            lines.push(line);
+        }
+        let intro = match monster_id {
+            "baibu" => "本小妖替你盘了盘，这几家合你的要求：".to_string(),
+            "yaguai" => "咳咳，本小妖眼光很毒的，这几家你看看：".to_string(),
+            _ => "独角小妖值班，替你挑了这几家：".to_string(),
+        };
+        let has_sponsored = hits.iter().any(|h| h.shop.sponsored);
+        let tail = if has_sponsored {
+            "（带[推广]的为本期推广店铺，供你参考。）"
+        } else {
+            ""
+        };
+        Some((format!("{intro}{}\n{}", lines.join("；"), tail), cards))
+    }
+}
+
 #[cfg(test)]
 mod answer_policy_tests {
     use super::*;
@@ -885,6 +1103,104 @@ mod answer_policy_tests {
     }
 }
 
+#[cfg(test)]
+mod recommendation_tests {
+    use super::*;
+
+    fn shop(id: &str, name: &str, tags: Vec<&str>, sponsored: bool) -> Shop {
+        Shop {
+            id: id.into(),
+            name: name.into(),
+            monster: "dujiao".into(),
+            typ: "餐馆".into(),
+            phone: None,
+            qa: vec![],
+            blurb: Some(format!("{name}的一句话定位")),
+            tags: tags.into_iter().map(|s| s.to_string()).collect(),
+            signature: vec![DishCard {
+                name: "三头一掌".into(),
+                image: "santouyizhang.png".into(),
+                note: "辣得过瘾".into(),
+            }],
+            address: Some("水亭街".into()),
+            hours: Some("10:00-21:00".into()),
+            sponsored,
+        }
+    }
+
+    #[test]
+    fn recall_by_tag_returns_matching_shops_with_reason() {
+        let shops = vec![
+            shop("a", "有情调小馆", vec!["有情调", "适合约会"], false),
+            shop("b", "实惠大排档", vec!["性价比高"], false),
+            shop("c", "普通店", vec!["本地特色"], false),
+        ];
+        let hits = RecommendationService::recall(&shops, "推荐一家有情调的店");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].shop.id, "a");
+        assert!(hits[0].matched_tags.contains(&"有情调".to_string()));
+    }
+
+    #[test]
+    fn colloquial_words_map_to_tags() {
+        let shops = vec![shop("b", "实惠大排档", vec!["性价比高"], false)];
+        let hits = RecommendationService::recall(&shops, "衢州哪里吃饭划算实惠");
+        assert_eq!(hits.len(), 1, "口语词「划算/实惠」应映射到标签「性价比高」");
+    }
+
+    #[test]
+    fn sponsored_only_reorders_never_creates_hits() {
+        // 没有任何店铺命中有情调 → 推广店也绝不出现。
+        let shops = vec![shop("b", "实惠大排档", vec!["性价比高"], true)];
+        assert!(RecommendationService::recall(&shops, "哪家有情调").is_empty());
+
+        // 两家都命中，推广店排前且卡片带 sponsored=true。
+        let shops = vec![
+            shop("a", "有情调小馆", vec!["有情调"], false),
+            shop("b", "有情调二号", vec!["有情调"], true),
+        ];
+        let hits = RecommendationService::recall(&shops, "哪家有情调");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].shop.id, "b", "推广加权只影响排序");
+        let (text, cards) = RecommendationService::answer(&shops, "dujiao", "哪家有情调").unwrap();
+        assert!(text.contains("[推广]"), "推广必须可见标注：{text}");
+        assert!(cards.iter().any(|c| c.sponsored));
+    }
+
+    #[test]
+    fn miss_returns_none_for_fallback_chain() {
+        let shops = vec![shop("a", "有情调小馆", vec!["有情调"], false)];
+        assert!(RecommendationService::answer(&shops, "dujiao", "江郎山门票多少钱").is_none());
+        assert!(!RecommendationService::is_recommend_intent("江郎山门票多少钱"));
+    }
+
+    #[test]
+    fn old_shop_json_without_new_fields_still_deserializes() {
+        let old = r#"{"id":"x","name":"旧店","monster":"dujiao","type":"特产",
+            "qa":[{"k":["停车"],"q":"停车？","a":"路边可停。"}]}"#;
+        let s: Shop = serde_json::from_str(old).unwrap();
+        assert!(s.tags.is_empty() && s.signature.is_empty());
+        assert!(!s.sponsored && s.blurb.is_none());
+    }
+
+    #[test]
+    fn shop_name_direct_lookup_and_dish_name() {
+        let shops = vec![shop("a", "马站底辣味馆", vec!["本地特色"], false)];
+        let hits = RecommendationService::recall(&shops, "马站底辣味馆怎么样");
+        assert_eq!(hits.len(), 1);
+        let hits = RecommendationService::recall(&shops, "哪里能吃三头一掌");
+        assert_eq!(hits.len(), 1, "招牌菜名命中也应召回");
+    }
+
+    #[test]
+    fn recall_truncates_to_three() {
+        let shops: Vec<Shop> = (0..5)
+            .map(|i| shop(&format!("s{i}"), &format!("馆{i}"), vec!["有情调"], false))
+            .collect();
+        assert_eq!(RecommendationService::recall(&shops, "有情调").len(), 3);
+    }
+}
+
 // ================= 跨上下文 DTO 契约 =================
 // 三个限界上下文之间通信的数据契约（HTTP API 的请求/响应体）。
 // 放在共享内核里，是上下文之间唯一共享的数据形状。
@@ -925,6 +1241,10 @@ pub struct ChatResponse {
     /// 阶段 2：本次提问的主题 id
     #[serde(default)]
     pub topic: Option<String>,
+    /// 店铺推荐卡（推荐类问题命中商家档案标签时返回，客户端据此渲染
+    /// 店名/招牌菜图/推广角标；其余情况为空数组）。
+    #[serde(default)]
+    pub cards: Vec<RecommendCard>,
 
 }
 

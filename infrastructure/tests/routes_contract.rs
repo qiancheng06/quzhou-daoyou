@@ -357,13 +357,13 @@ fn registered_routes_match_api_contract_doc() {
     let rel_paths: BTreeSet<&str> = relative.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(
         rel_paths.len(),
-        67,
+        69,
         "契约表解析出 {} 条路径，预期 67 条（要么文档变了，要么解析器坏了）：{rel_paths:#?}",
         rel_paths.len()
     );
     assert_eq!(
         relative.len(),
-        81,
+        83,
         "契约表解析出 {} 个方法对，预期 81 个：{relative:#?}",
         relative.len()
     );

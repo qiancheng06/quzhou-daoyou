@@ -269,6 +269,12 @@ impl SanGuaiServices {
                 Some(req.phone.trim().to_string())
             },
             qa: placeholder_qa(&req.questions, &req.phone),
+            blurb: None,
+            tags: Vec::new(),
+            signature: Vec::new(),
+            address: None,
+            hours: None,
+            sponsored: false,
         };
         self.shops.save_shop(shop.clone());
         // 阶段 2：同步店铺标识，自动发现才能列出这家新店
@@ -345,6 +351,12 @@ impl SanGuaiServices {
     /// 用例：店铺公开列表（只给摘要，不给别家问答）
     pub fn list_public_shops(&self) -> Vec<ShopSummary> {
         self.shops.list_shops().iter().map(ShopSummary::from).collect()
+    }
+
+    /// 用例（v0.8）：拉全量店铺档案供推荐服务做标签召回。
+    /// 只给服务端推荐用，不对外直接暴露（HTTP 上只透出推荐结果卡）。
+    pub fn list_all_shops_for_recommend(&self) -> Vec<Shop> {
+        self.shops.list_shops()
     }
 
     /// 用例：读一家店的完整聚合（商家端维护自己问答用）
@@ -535,6 +547,41 @@ impl SanGuaiServices {
         let settings = self.config.ai_settings();
         let use_ai = settings.ai_enabled && !settings.api_key.trim().is_empty();
         let threshold = clamp_confidence_threshold(settings.answer_confidence_threshold);
+        // 店铺推荐旁路（只作用于游客端、推荐类问题）：
+        // 命中商家档案标签 → 直接出结构化店铺卡（source=recommend）；
+        // 未命中返回 None，原三级问答链（kb/ai/fallback）原样执行，铁律不变。
+        if context == "visitor" && RecommendationService::is_recommend_intent(message) {
+            let shops = self.shops.list_shops();
+            if let Some((text, cards)) =
+                RecommendationService::answer(&shops, monster_id, message)
+            {
+                let topic = TopicService::classify(message);
+                self.consult.record(ConsultationRecord {
+                    ts: String::new(),
+                    context: context.to_string(),
+                    shop_id: None,
+                    monster: monster_id.to_string(),
+                    user: message.to_string(),
+                    answer: text.clone(),
+                    source: "recommend".to_string(),
+                    id: None,
+                    session_id: session_id.map(str::to_string),
+                    device_id: device_id.map(str::to_string),
+                    channel: Some(context.to_string()),
+                    at_ms: Some(now_ms()),
+                    topic: Some(topic.to_string()),
+                    day: None,
+                });
+                return ChatResponse {
+                    answer: text,
+                    source: "recommend".to_string(),
+                    suggestions: Vec::new(),
+                    session_id: session_id.map(str::to_string),
+                    topic: Some(topic.to_string()),
+                    cards,
+                };
+            }
+        }
         // 三级问答链（互斥，命中即止）：
         //   1. 知识库最高分 ≥ 阈值 → 只答那一条事实（source=kb）；
         //      AI 开着也只许润色，失败就用原文，事实绝不改。
@@ -604,6 +651,7 @@ impl SanGuaiServices {
             suggestions,
             session_id: session_id.map(str::to_string),
             topic: Some(topic.to_string()),
+            cards: Vec::new(),
         };
         resp
     }

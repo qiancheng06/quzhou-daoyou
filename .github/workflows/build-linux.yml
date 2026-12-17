@@ -620,7 +620,7 @@ jobs:
             --test funnel_order --test funnel_metrics --test redact_counter \
             --test routes_contract --test port_config --test three_process_chain \
             --test db_restart --test admin_api --test traces --test model_detail_stub \
-            --test answer_chain --features http-server --no-run
+            --test answer_chain --test recommend_chain --features http-server --no-run
 
       - name: "Integration tests on Linux (api_contract / support_billing / funnel / redact / routes / port / admin / traces)"
         timeout-minutes: 30
@@ -628,7 +628,7 @@ jobs:
           set -uo pipefail
           fail=0
           for t in api_contract support_billing funnel_order funnel_metrics redact_counter \
-                   routes_contract port_config admin_api traces; do
+                   routes_contract port_config admin_api traces recommend_chain; do
             echo "==== cargo test --test $t ===="
             set +e
             cargo test -p sanguai-infrastructure --test "$t" --features http-server -- --test-threads=1 2>&1 | tee "/tmp/linux_$t.log"

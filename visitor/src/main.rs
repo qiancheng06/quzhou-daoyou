@@ -1502,6 +1502,7 @@ impl VisitorApp {
                                 suggestions: Vec::new(),
                                 session_id: None,
                                 topic: None,
+                                cards: Vec::new(),
                             },
                             false,
                         )
@@ -1675,6 +1676,9 @@ impl VisitorApp {
                 "AI增强"
             } else if p.resp.source == "fallback" {
                 "未命中·不硬答"
+            } else if p.resp.source == "recommend" {
+                // 店铺推荐：真实命中商家档案标签才出卡；带推广的卡片上会显示「推广」角标。
+                "店铺推荐"
             } else {
                 "本地知识库"
             };
@@ -1682,6 +1686,8 @@ impl VisitorApp {
                 st.suggestions = p.resp.suggestions.clone();
                 // 契约 ChatResponse.topic / session_id：展示话题中文名与会话尾号。
                 st.last_meta = Some((p.resp.topic.clone(), p.resp.session_id.clone()));
+                // 契约 ChatResponse.cards：推荐回复的店铺卡（仅本次回复有效，随消息渲染）。
+                st.cards = p.resp.cards.clone();
             }
             self.push_bot(&sess, p.resp.answer.clone(), Some(tag.to_string()));
             // 计时起点 = 这句回答**完成**的时刻（不是发问时刻）。
@@ -2774,6 +2780,7 @@ impl eframe::App for VisitorApp {
                             kit::SP3,
                             kit::T_BODY * body_k,
                             24.0 * body_k,
+                            &self.assets.dishes_tex,
                         );
                     }
                 });

@@ -138,6 +138,16 @@ async fn envelope(req: Request<axum::body::Body>, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let mut req = req;
+    // 招牌菜图是二进制静态资源，不套 JSON 信封（套了客户端就没法当图用），
+    // 直接原样放行；request_id 日志照记。
+    if path.starts_with("/v1/dishes/") || path.starts_with("/api/dishes/") {
+        let resp = next.run(req).await;
+        crate::applog::info(
+            "接口",
+            format!("{} {} -> {}（静态图，免信封）", method, path, resp.status()),
+        );
+        return resp;
+    }
     // 把请求 id 放进 extensions：需要把「同一个 id」回给调用方 / 写进落盘文件的
     // 端点（如 /v1/events）能直接取到，而不是各自再生成一个。
     req.extensions_mut().insert(ReqId(rid.clone()));
@@ -1003,6 +1013,63 @@ async fn list_shops(State(st): State<ServerState>) -> Json<Vec<sanguai_domain::S
     Json(st.services.list_public_shops())
 }
 
+/// 招牌菜图片静态服务表（嵌入二进制，白名单防路径穿越）。
+/// 命名约定：`assets/dishes/<文件名>`，URL 形如 `GET /api/dishes/<文件名>`。
+/// 换真图：替换 assets/dishes/ 下同名 PNG 后重新编译即可，协议不变。
+static DISH_IMAGES: &[(&str, &[u8])] = &[
+    ("santouyizhang.png", include_bytes!("../../assets/dishes/santouyizhang.png")),
+    ("youzha.png", include_bytes!("../../assets/dishes/youzha.png")),
+    ("xiaolongkui.png", include_bytes!("../../assets/dishes/xiaolongkui.png")),
+    ("mifengguo.png", include_bytes!("../../assets/dishes/mifengguo.png")),
+    ("shiliu.png", include_bytes!("../../assets/dishes/shiliu.png")),
+    ("qingmingguo.png", include_bytes!("../../assets/dishes/qingmingguo.png")),
+    ("douding.png", include_bytes!("../../assets/dishes/douding.png")),
+    ("xiangcha.png", include_bytes!("../../assets/dishes/xiangcha.png")),
+];
+
+/// GET /shops/recommend?q=...：按标签/口语词召回 ≤3 家店铺卡。
+/// 未命中返回空数组（不硬凑），`sponsored=true` 的卡片必须由客户端显示「推广」。
+async fn shops_recommend(
+    State(st): State<ServerState>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Json<Vec<sanguai_domain::RecommendCard>> {
+    let message = q.get("q").map(|s| s.as_str()).unwrap_or("");
+    let shops = st.services.list_all_shops_for_recommend();
+    let cards = match sanguai_domain::RecommendationService::recall(&shops, message) {
+        hits if hits.is_empty() => Vec::new(),
+        hits => hits
+            .iter()
+            .map(|h| sanguai_domain::RecommendCard {
+                shop_id: h.shop.id.clone(),
+                name: h.shop.name.clone(),
+                reason: format!("标签匹配：{}", h.matched_tags.join("、")),
+                blurb: h.shop.blurb.clone(),
+                tags: h.shop.tags.clone(),
+                signature: h.shop.signature.clone(),
+                address: h.shop.address.clone(),
+                hours: h.shop.hours.clone(),
+                sponsored: h.shop.sponsored,
+            })
+            .collect(),
+    };
+    Json(cards)
+}
+
+/// GET /dishes/:file：招牌菜占位图（PNG）。
+async fn dish_image(Path(file): Path<String>) -> Response {
+    for (name, bytes) in DISH_IMAGES {
+        if *name == file {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
+                .body(axum::body::Body::from(*bytes))
+                .unwrap();
+        }
+    }
+    (StatusCode::NOT_FOUND, "no such dish image").into_response()
+}
+
 async fn get_shop(
     State(st): State<ServerState>,
     Path(id): Path<String>,
@@ -1704,6 +1771,15 @@ fn business_routes(state: ServerState) -> Router<ServerState> {
         .route("/chat", post(chat))
         .route("/shops", get(list_shops).post(register_shop))
         .route("/shops/:id", get(get_shop))
+        // ---- 店铺推荐（v0.8）：按标签/口语召回，出结构化店铺卡 ----
+        //     GET /shops/recommend?q=哪家有情调  → {shops: [RecommendCard...]}
+        //     注意必须放在 /shops/:id 之前声明优先级（axum 0.7 静态段优先于参数段，
+        //     但显式在前更清晰）。
+        .route("/shops/recommend", get(shops_recommend))
+        // ---- 招牌菜图片静态服务（v0.8）：GET /dishes/<文件名> ----
+        //     图片嵌入二进制（include_bytes!），客户端直接 <base>/dishes/xxx.png 取图，
+        //     不需要任何额外配置。白名单内嵌于 DISH_IMAGES，杜绝路径穿越。
+        .route("/dishes/:file", get(dish_image))
         .route("/shops/:id/qa", post(add_qa))
         .route("/shops/:id/qa/:idx", axum::routing::put(update_qa).delete(delete_qa))
         .route("/report/weekly", get(weekly))

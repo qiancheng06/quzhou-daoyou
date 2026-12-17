@@ -639,6 +639,7 @@ impl MerchantApp {
                             suggestions: Vec::new(),
                             session_id: None,
                             topic: None,
+                            cards: Vec::new(),
                         };
                     }
                     ChatResponse {
@@ -647,6 +648,7 @@ impl MerchantApp {
                         suggestions: Vec::new(),
                         session_id: None,
                         topic: None,
+                        cards: Vec::new(),
                     }
                 });
             let _ = tx.send(resp);
