@@ -294,6 +294,9 @@ media 路径真实存在、视频带 poster、非法 media 被丢弃；
 - 报告补填提交：`9b7cd1f`（补提交号与 CI 取证）、`db82946`（磁盘实测值）
 - 追加 A/B 代码、证据与文档：`6e0e1a4`（`providers.toml`、统一兼容层、`validate_output.py`、DeepSeek 实测与兼容矩阵）
 - 追加 B CLI 实测证据：`137461a`（首次交互引导、`--list`、旧简写、非法地址/未知平台）
+- 本轮最终提交 `a6d80c7` 的 GitHub Actions 三条工作流全绿：
+  Build Linux run `50002784874`、Build Windows run `50002784993`、
+  Build Windows B (system IME only) run `50002784977`（均 `completed / success`）。
 - 远端：`origin/main`（`https://github.com/monikalnbo/quzhou-daoyou.git`）
 
 ## 未完成 / 受限项（如实列出）
