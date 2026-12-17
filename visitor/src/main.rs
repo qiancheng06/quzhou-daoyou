@@ -27,7 +27,6 @@ use eframe::egui;
 use egui::RichText;
 use sanguai_application::{ChatRequest, ChatResponse, SanGuaiServices, UnavailableAiGateway};
 use sanguai_domain::*;
-use sanguai_infrastructure::api_contract::VisitorMessagesResponse;
 use sanguai_infrastructure::client_trace;
 use sanguai_infrastructure::embedded::OfflineStore;
 use sanguai_infrastructure::exit_gate::{self, ExitVerdict};
@@ -38,6 +37,7 @@ use sanguai_infrastructure::telemetry;
 use sanguai_infrastructure::{applog, BUILD_VERSION, load_seed, ConnConfig, LocalStore};
 use sanguai_ui as kit;
 use sanguai_ui::input_mode::{self as imode, InputMode, InputPath};
+use sanguai_visitor::reply_poll::{fetch_replies, ReplyPolls, Update as ReplyUpdate};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -371,12 +371,9 @@ struct VisitorApp {
     ping_rx: Receiver<bool>,
     ping_inflight: bool,
     next_ping: f64,
-    /// 已转人工的会话：会话 id → 上次收到的客服回复 seq（增量轮询用）。
-    handoff_sent: std::collections::HashSet<String>,
-    handoff_after: HashMap<String, u64>,
-    handoff_tx: Sender<(String, VisitorMessagesResponse)>,
-    handoff_rx: Receiver<(String, VisitorMessagesResponse)>,
-    handoff_inflight: bool,
+    handoff_sent: ReplyPolls,
+    handoff_tx: Sender<(String, ReplyUpdate)>,
+    handoff_rx: Receiver<(String, ReplyUpdate)>,
     next_handoff_poll: f64,
     /// 还能问几次（服务端只下发 `{remaining}`；界面只说次，不暴露内部计数）。
     /// v0.8.1 扁平图片数组：回复里的 images 由后台线程拉字节回主线程，
@@ -685,11 +682,9 @@ impl VisitorApp {
             ping_inflight: false,
             // 启动后 0.4 秒做第一次探活
             next_ping: now_secs() + 0.4,
-            handoff_sent: std::collections::HashSet::new(),
-            handoff_after: HashMap::new(),
+            handoff_sent: ReplyPolls::default(),
             handoff_tx,
             handoff_rx,
-            handoff_inflight: false,
             next_handoff_poll: 0.0,
             quota: None,
             quota_tx,
@@ -1591,7 +1586,7 @@ impl VisitorApp {
         if !wants_human || self.handoff_sent.contains(sess) {
             return;
         }
-        self.handoff_sent.insert(sess.to_string());
+        self.handoff_sent.start(sess);
         let conn = self.conn();
         let key = sess.to_string();
         let pseudo = self.device_id.clone();
@@ -1609,68 +1604,60 @@ impl VisitorApp {
                 client_ts: Some(now_ms()),
             };
             let client = VisitorClient::new(&conn);
-            match client.support_request(&req) {
+            let request = client.support_request(&req);
+            match &request {
                 Ok(v) => applog::info(
                     "转人工",
                     format!("已进入人工队列：{} 状态={}", v.session_id, v.state),
                 ),
                 Err(e) => applog::warn("转人工", format!("转人工失败：{e}")),
             }
-            // 立刻拉一次：客服要是已经回了能马上看到。
-            if let Ok(r) = client.visitor_messages(&key, 0) {
-                let _ = tx.send((key, r));
-            }
+            // 排队可能已成功但响应丢失，先按原会话查询，避免重复提交工单。
+            let messages = client.visitor_messages(&key, 0);
+            let update = if request.is_err() && messages.is_err() {
+                ReplyUpdate::RequestFailed
+            } else {
+                ReplyUpdate::Messages(messages)
+            };
+            let _ = tx.send((key, update));
         });
     }
 
     /// 人工回复轮询：只轮询已转人工的会话，2 秒一轮，增量 `after` 不重复刷屏。
     fn poll_handoff(&mut self, ctx: &egui::Context) {
-        while let Ok((sess, r)) = self.handoff_rx.try_recv() {
-            self.handoff_inflight = false;
+        while let Ok((sess, update)) = self.handoff_rx.try_recv() {
+            let Some(r) = self.handoff_sent.finish(&sess, update) else {
+                continue;
+            };
             let mut got = false;
             for m in &r.messages {
                 self.push_human(&sess, m.text.clone());
                 got = true;
             }
-            self.handoff_after.insert(sess.clone(), r.next_after);
             if r.state == "closed" {
                 if got {
                     self.push_human(&sess, "（人工客服已结束本次会话）".to_string());
                 } else {
                     self.push_human(&sess, "（本次人工会话已结束，可以继续问小妖）".to_string());
                 }
-                // 结束就不再轮询这个会话；再次说「人工」会重新排队。
-                self.handoff_sent.remove(&sess);
-                self.handoff_after.remove(&sess);
             }
         }
         let now = now_secs();
-        if self.online
-            && !self.handoff_inflight
-            && !self.handoff_sent.is_empty()
-            && now >= self.next_handoff_poll
-        {
-            self.handoff_inflight = true;
+        if self.handoff_sent.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if self.online && now >= self.next_handoff_poll {
+            let jobs = self.handoff_sent.ready_jobs();
+            if jobs.is_empty() {
+                return;
+            }
             self.next_handoff_poll = now + 2.0;
             let conn = self.conn();
             let tx = self.handoff_tx.clone();
-            let jobs: Vec<(String, u64)> = self
-                .handoff_sent
-                .iter()
-                .map(|k| (k.clone(), self.handoff_after.get(k).copied().unwrap_or(0)))
-                .collect();
             std::thread::spawn(move || {
-                let client = VisitorClient::new(&conn);
-                for (k, after) in jobs {
-                    if let Ok(r) = client.visitor_messages(&k, after) {
-                        let _ = tx.send((k, r));
-                    }
-                }
-                let _ = tx;
+                fetch_replies(&VisitorClient::new(&conn), jobs, tx);
             });
-        }
-        if !self.handoff_sent.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 

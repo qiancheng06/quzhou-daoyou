@@ -19,5 +19,6 @@ pub mod idle;
 pub mod ime_guard;
 pub mod kiosk;
 pub mod kiosk_input;
+pub mod reply_poll;
 // 两版都有这个模块：A 版里是真引擎，B 版里是编译期空实现（见 `rime/mod.rs`）。
 pub mod rime;
