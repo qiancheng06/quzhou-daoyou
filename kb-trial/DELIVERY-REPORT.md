@@ -239,7 +239,7 @@ python3 -I -m unittest discover -s tests -v
 - G 功能提交：`6c57a1f`（多图/视频宣传位、`/api/media/*` Range 服务、占位视频、12 条 Python 测试）
 - G 契约修复：`a9d6680`（`/media/*file` 纳入 `docs/api-contract.md`，契约计数 70/84；Linux + 两个 Windows 工作流均绿）
 - CI 取证配置：`dd12175`（`recommend_chain` 加 `--nocapture`；Build Linux run `49995242900` 全绿）
-- 报告补填提交：本条（HEAD），仅补本报告的提交号与 CI 证据
+- 报告补填提交：`9b7cd1f`（补提交号与 CI 取证）、`db82946`（磁盘实测值）、本条（HEAD，最终文档状态）
 - 远端：`origin/main`（`https://github.com/monikalnbo/quzhou-daoyou.git`）
 
 ## 未完成 / 受限项（如实列出）
