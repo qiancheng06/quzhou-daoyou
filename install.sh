@@ -4,7 +4,8 @@
 #
 # 在**你自己的机器**上执行一条命令，它会：
 #   0. 有真终端时先弹中文菜单：选安装路线（预编译 / 源码）和版本（GitHub Releases
-#      列表 + latest 默认；网络不可用回退内置已知版本）；非交互/CI 自动走默认；
+#      列表 + latest 默认 = 永远装当前最新正式版；网络不可用回退内置已知版本并明说）；
+#      已装旧版会提示「当前 vX，可升级到 vY」；非交互/CI 自动走默认；
 #   1. 检查系统（x86_64 + glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+）；
 #   2. 装系统依赖（编译/运行要的库、中文字体；需要 root 或 sudo）；
 #   2.5 中文输入法（2026-12-16 v0.7.0 起环境自适应）：探测桌面会话和已有输入法，
@@ -22,7 +23,8 @@
 #   4. 四个程序（visitor / merchant / support / server）装进 /opt/sanxiaoyao/current，
 #      启动器装进 /usr/local/bin（没有 sudo 的普通用户装 ~/.local/bin），另带 sanguai-check 自检、
 #      sanguai-uninstall 卸载、sanguai 一键起后台+控制层；
-#   5. 写安装记录，卸载靠它找回所有路径；
+#   5. 写安装记录（manifest：版本 / 路线 / 提交 / 时间 / 脚本自身 sha256），
+#      卸载、--check、--update 都靠它找回路径和版本；老安装没有记录会自动兜底识别；
 #   6. 按发布包标准真跑自检 start.sh --check（共享库、控制层、真起后台打 /healthz）。
 #
 # 复制粘贴就能用：
@@ -32,6 +34,10 @@
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --source
 #   只体检不改系统：
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --check
+#   看有没有新版本（只查不装；退出码 0=最新 10=有新版 20=查不到远端）：
+#     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --check --version-only
+#   升级到最新版（数据/配置保留，升级前自动备份旧版本目录）：
+#     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --update
 #   卸载（程序全删；聊天数据默认保留）：
 #     curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --uninstall
 #   卸载并连数据一起删：
@@ -40,6 +46,10 @@
 # 参数：
 #   --route prebuilt|source   固定安装路线（不想用交互菜单时）
 #   --version vX.Y.Z   指定版本（默认最新正式版 Release）
+#   --check            体检（本机现状 + 远端有无新版）
+#   --check --version-only    只对比版本不跑体检（退出码 0/10/20，适合脚本轮询）
+#   --update / --upgrade      升级：拉最新正式版重装，数据/配置保留，
+#                      升级前备份旧版本目录（路径会打印），失败自动回滚；可重复执行
 #   --yes               全部走默认：预编译 + 最新版 + 不交互（CI/无终端同此）
 #   --no-ime            跳过系统中文输入法探测/安装（已自备输入法时用）
 #   --with-rime / --no-rime   源码路线是否随包带内置 librime（默认带，行为不变）
@@ -61,7 +71,8 @@
 #   * 程序文件放系统目录，聊天数据/配置放用户可写目录，升级、重装不丢数据。
 #   * 卸载只删脚本自己装的东西；数据默认保留，--purge 才删。
 #
-# 退出码：0 成功；1 失败；2 系统不支持；64 参数错误；124 编译超时。
+# 退出码：0 成功（--check/--update 时 0=已是最新）；1 失败；2 系统不支持；
+#        64 参数错误；124 编译超时；10 = --check/--update 发现有新版本；20 = 查不到远端版本。
 # =============================================================================
 
 set -uo pipefail
@@ -168,6 +179,11 @@ need_root_or_sudo() {
 
 # ---------- 参数 -------------------------------------------------------------
 MODE="install"
+# 版本比较结果退出码（--check / --update 用，文档同步写明）：
+#   0 = 已是最新；10 = 有新版本；20 = 查不到远端版本。
+EXIT_UP_TO_DATE=0
+EXIT_HAS_UPDATE=10
+EXIT_QUERY_FAIL=20
 # 默认走官方预编译包（2026-12-16 起改）：评委/演示机器上装 Rust + 本机编译
 # 又重又慢（10~40 分钟、约 5GB），rustup 慢网络下还会长时间静默。预编译包
 # 约 180MB、约 3 分钟。要本机编译请显式加 --source（兼容旧写法 --prebuilt）。
@@ -180,6 +196,7 @@ WANT_IME=1
 WITH_RIME=1
 ASSUME_YES=0
 DRY_RUN=0
+VERSION_ONLY=0
 VERSION_ARG=""
 PREFIX_ARG=""
 BIN_ARG=""
@@ -204,7 +221,9 @@ while [ "$i" -le "$#" ]; do
   case "$arg" in
     -h|--help)      MODE="help" ;;
     --check)        MODE="check" ;;
+    --version-only) VERSION_ONLY=1 ;;
     --uninstall)    MODE="uninstall" ;;
+    --update|--upgrade) MODE="update" ;;
     --purge)        PURGE=1 ;;
     # 新语义：默认已是预编译；--prebuilt 保留为显式同义写法（老命令兼容），
     # --source 才显式切到本机编译。EXPLICIT_PREBUILT 只用于「显式 --prebuilt
@@ -989,6 +1008,7 @@ clone_source() {
     fi
   fi
   ( cd "$src" && GIT_TERMINAL_PROMPT=0 git checkout --force "$ref" >/dev/null 2>&1 ) || true
+  INSTALL_COMMIT="$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)"
   ok "源码就位：$src（$ref）"
 }
 
@@ -1607,8 +1627,12 @@ BIN_DIR=$BIN_DIR
 DATA_ROOT=$DATA_ROOT
 WORK_DIR=$WORK_DIR
 VERSION=$RESOLVED_REF
+INSTALL_ROUTE=$( [ "$INSTALL_SOURCE" = "prebuilt" ] && echo prebuilt || echo source )
 SOURCE=$INSTALL_SOURCE
+COMMIT=${INSTALL_COMMIT:-unknown}
+SCRIPT_SHA256=${SCRIPT_SELF_SHA256:-unknown}
 INSTALLED_AT=$(date '+%Y-%m-%d %H:%M:%S')
+INSTALLED_AT_EPOCH=$(date '+%s')
 BINARIES=sanguai-visitor sanguai-merchant sanguai-support sanguai-server sanguai sanguai-check sanguai-uninstall
 STATE
   as_root install -m 0644 "$state_tmp" "$STATE_FILE" || die "写安装记录失败。" "检查 $PREFIX 权限。"
@@ -1879,6 +1903,18 @@ interactive_choose() {
   # Ctrl-C：光标恢复 + 干净退出。
   trap 'printf "\n（已取消，未安装任何东西。）\n"; exit 130' INT
 
+  # 检测旧版本：装过且不是 latest 就先说一声（装完还会再确认）。
+  local installed_now
+  installed_now="$(installed_version 2>/dev/null)" || installed_now=""
+  if [ -n "$installed_now" ] && [ "${installed_now#unknown}" = "$installed_now" ]; then
+    local latest_now
+    latest_now="$(remote_latest_version 2>/dev/null)" || latest_now=""
+    if [ -n "$latest_now" ] && [ "${installed_now#v}" != "${latest_now#v}" ]; then
+      warn "当前已装 $installed_now，可升级到 $latest_now。"
+      say "  升级（保数据、自动备份旧版）：加 --update 重跑，或继续安装也会覆盖到新版本。"
+    fi
+  fi
+
   say ""
   hr
   say "  欢迎安装《三小妖上岗》。先做两个选择（直接回车 = 用推荐项）："
@@ -1982,6 +2018,206 @@ for r in rs or []:
   return 1
 }
 
+# ---------- 版本比较 / 远端 latest / 老安装兜底（--check --version-only --update 共用） ----
+
+# 安装记录定位（不带 --prefix 时按常见位置找；找不到返回 1）。
+find_state_file() {
+  [ -f "$PREFIX/.install-state" ] && { printf '%s\n' "$PREFIX/.install-state"; return 0; }
+  local search
+  for search in "$HOME/.sanxiaoyao" "/opt/sanxiaoyao" \
+                "${XDG_DATA_HOME:-$HOME/.local/share}/sanxiaoyao" "/var/lib/sanxiaoyao"; do
+    if [ -f "$search/.install-state" ]; then printf '%s\n' "$search/.install-state"; return 0; fi
+  done
+  return 1
+}
+
+state_field() { awk -F= -v k="$1" '$1==k{sub($1"=","");print}' "$2" 2>/dev/null; }
+
+# 本机已装版本（优先安装记录；老安装没有记录 → 兜底按二进制目录探测，
+# 探测不到返回空，调用方按「没装」处理，不许崩）。
+installed_version() {
+  local record ver
+  record="$(find_state_file)" || record=""
+  if [ -n "$record" ]; then
+    ver="$(state_field VERSION "$record")"
+    [ -n "$ver" ] && { printf '%s\n' "$ver"; return 0; }
+  fi
+  # 老安装兜底：目录名 / 包内 start.sh 附近没有版本信息时，
+  # 从 git 标记不了就用「unknown」。目录带版本号的情况（旧包默认不带）。
+  local root="$(dirname "$record")"
+  [ -n "$record" ] || root="/opt/sanxiaoyao"
+  [ -d "$root/current" ] || root="$HOME/.sanxiaoyao"
+  if [ -d "$root/current" ]; then
+    printf 'unknown(旧安装无记录)\n'
+    return 0
+  fi
+  return 1
+}
+
+# 远端最新正式版（Release API → git 标签 → 失败返回 1）。
+remote_latest_version() {
+  resolve_version_noverbose
+}
+
+resolve_version_noverbose() {
+  local json tag
+  json="$(latest_release_json)"
+  if [ -n "$json" ]; then
+    tag="$(json_get "$json" tag_name)"
+    if [ -n "${tag:-}" ]; then
+      if printf '%s\t1\n' "$tag" | python3 -c "$SEMVER_PY" classify 2>/dev/null \
+          | grep -qx stable; then
+        printf '%s\n' "$tag"; return 0
+      fi
+    fi
+  fi
+  local tags
+  tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$REPO_URL" 2>/dev/null \
+    | sed 's#.*refs/tags/##')"
+  [ -n "$tags" ] || return 1
+  tag="$(printf '%s\n' "$tags" | select_latest_tag)" || return 1
+  printf '%s\n' "$tag"
+}
+
+# 语义版本比较：stdout 打印 newer / same / older / incomparable（远端 a 对比本机 b）。
+compare_versions() {
+  python3 -c '
+import re, sys
+VER = re.compile(r"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?$")
+def norm(t):
+    m = VER.match((t or "").strip().split("+",1)[0])
+    if not m: return None
+    g = [int(x) if x else 0 for x in m.groups()]
+    while len(g) > 3 and g[-1] == 0: g.pop()
+    return tuple(g)
+a, b = norm(sys.argv[1]), norm(sys.argv[2])
+if a is None or b is None: print("incomparable")
+elif a == b: print("same")
+elif a > b: print("newer")
+else: print("older")
+' "$1" "$2" 2>/dev/null || echo incomparable
+}
+
+# 升级命令提示（可复制粘贴）。
+upgrade_hint() {
+  printf 'curl -fsSL %s/main/install.sh | bash -s -- --update' "$RAW_BASE"
+}
+
+# ---------- 模式：version-only / update -------------------------------------
+do_version_only() {
+  local cur latest rel
+  cur="$(installed_version)" || cur=""
+  latest="$(remote_latest_version)" || latest=""
+  if [ -z "$latest" ]; then
+    warn "查不到远端最新版本（网络问题或 GitHub 限流，稍后再试）。"
+    exit "$EXIT_QUERY_FAIL"
+  fi
+  if [ -z "$cur" ]; then
+    say "本机未安装；远端最新正式版：$latest"
+    say "安装：$(upgrade_hint)"
+    exit "$EXIT_HAS_UPDATE"
+  fi
+  case "$cur" in unknown*) rel=incomparable ;; *) rel="$(compare_versions "$latest" "$cur")" ;; esac
+  case "$rel" in
+    newer)
+      say "有新版本：$latest（当前 $cur）"
+      say "升级（可直接复制粘贴）："
+      say "  $(upgrade_hint)"
+      exit "$EXIT_HAS_UPDATE" ;;
+    same|older)
+      # older：本机比远端 latest 还新（预发布/自编译）——按最新处理。
+      ok "已是最新：$cur（远端 latest 为 $latest）"
+      exit "$EXIT_UP_TO_DATE" ;;
+    *)
+      say "本机版本 $cur 与远端 $latest 没法自动比较（旧安装或非标准版本号）。"
+      say "远端最新正式版是 $latest；确认要升级就执行："
+      say "  $(upgrade_hint)"
+      exit "$EXIT_HAS_UPDATE" ;;
+  esac
+}
+
+do_update() {
+  step "升级（--update）：拉最新正式版重装，数据/配置保留"
+  local record
+  record="$(find_state_file)" || record=""
+  if [ -n "$record" ]; then
+    # 复用安装时的路径（升级必须装回原处，否则入口和数据对不上）。
+    local v
+    v="$(state_field INSTALL_ROOT "$record")"; [ -n "$v" ] && PREFIX="$v"
+    v="$(state_field BIN_DIR "$record")";      [ -n "$v" ] && BIN_DIR="$v"
+    v="$(state_field DATA_ROOT "$record")";    [ -n "$v" ] && DATA_ROOT="$v"
+    v="$(state_field WORK_DIR "$record")";     [ -n "$v" ] && WORK_DIR="$v"
+    v="$(state_field VERSION "$record")"
+    if [ -n "$v" ] && [ "${v#v}" != "${RESOLVED_REF#v}" ]; then
+      warn "当前 $v → 升级到 $RESOLVED_REF"
+    fi
+  else
+    warn "没有安装记录（老安装）。按默认路径升级；装在别处的请加 --prefix/--bin-dir 指回原处。"
+  fi
+
+  # 幂等：已是最新就不重装（除非显式 --version）。
+  local cur latest
+  cur="$(installed_version)" || cur=""
+  latest="$RESOLVED_REF"
+  if [ -z "$VERSION_ARG" ] && [ -n "$cur" ] && [ "$cur" = "$latest" ]; then
+    ok "已是最新（$cur），无需升级。想强制重装：加 --version $cur"
+    exit "$EXIT_UP_TO_DATE"
+  fi
+
+  # 交互确认（有终端才问；非交互/CI/管道直接装）。--update 默认即升级，回车=继续。
+  if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
+    printf '继续升级到 %s？[Y/n] ' "$RESOLVED_REF" >&2
+    local reply=""
+    if IFS= read -r reply </dev/tty 2>/dev/null; then :; else reply="y"; fi
+    case "$reply" in n*|N*) die "已取消（未做任何改动）。单独查版本可用：--check --version-only";; esac
+  fi
+
+  # 备份旧版本目录（升级失败回滚用）。
+  local backup=""
+  if [ -d "$PREFIX/current" ]; then
+    backup="$PREFIX/backup-$(date '+%Y%m%d-%H%M%S')"
+    say "  升级前备份：$PREFIX/current → $backup"
+    as_root cp -a "$PREFIX/current" "$backup" || die "备份失败，为安全起见不继续升级。" \
+"手动备份后重跑：
+  sudo cp -a $PREFIX/current $PREFIX/backup-manual
+回滚方法（升级出问题时）：
+  sudo rm -rf $PREFIX/current && sudo mv $backup $PREFIX/current"
+  fi
+
+  # 升级沿用原路线（记录里有就用记录的；默认预编译）。
+  if [ -n "$record" ]; then
+    local r; r="$(state_field INSTALL_ROUTE "$record")"
+    case "$r" in
+      source)   [ "$EXPLICIT_PREBUILT" -eq 0 ] && { USE_PREBUILT=0; EXPLICIT_PREBUILT=1; } ;;
+      prebuilt) [ "$EXPLICIT_PREBUILT" -eq 0 ] && { USE_PREBUILT=1; EXPLICIT_PREBUILT=1; } ;;
+    esac
+  fi
+
+  # 走正常安装流程（install_tree 会先 mv current → current.old，数据目录不动）。
+  if ! main_install_update; then
+    # 失败回滚。
+    if [ -n "$backup" ] && [ -d "$backup" ] && [ ! -d "$PREFIX/current" ]; then
+      warn "升级失败，回滚到旧版本……"
+      as_root mv "$backup" "$PREFIX/current" && ok "已回滚：$PREFIX/current"
+    fi
+    die "升级失败（已回滚则用旧版本继续跑）。" "查看上面报错；旧备份在：${backup:-无}。"
+  fi
+  # 成功：清掉刚做的备份前先保留一代，等下次升级再轮换删旧。
+  local old_bak
+  old_bak="$(ls -1dt "$PREFIX"/backup-* 2>/dev/null | sed -n '3,$p')"
+  [ -n "$old_bak" ] && as_root rm -rf $old_bak 2>/dev/null || true
+  ok "升级完成：$RESOLVED_REF（数据/配置未动，旧备份保留在 ${backup:-无}）"
+  exit 0
+}
+
+# 供 do_update 复用主安装流程（版本已定；交互确认在 do_update 已做过，
+# 这里不再弹菜单/确认，直接装）。
+main_install_update() {
+  ASSUME_YES=1
+  VERSION_ARG="$RESOLVED_REF"
+  main_install
+}
+
 # ---------- 主流程 -----------------------------------------------------------
 main_install() {
   step "第 0 步前：选路线与版本（有终端时弹菜单；无终端/CI 走默认）"
@@ -2015,15 +2251,26 @@ main_install() {
   local old_ver=""
   if [ -f "$STATE_FILE" ]; then
     old_ver="$(awk -F= '$1=="VERSION"{sub($1"=","");print}' "$STATE_FILE")"
-    [ -n "$old_ver" ] && warn "检测到已安装 $old_ver，将覆盖升级（数据和配置保留）。"
+    if [ -n "$old_ver" ] && [ "${old_ver#v}" != "${RESOLVED_REF#v}" ]; then
+      warn "检测到旧版本 $old_ver，可升级到 $RESOLVED_REF（数据和配置保留，自动备份旧版）。"
+    fi
   fi
 
   INSTALL_SOURCE="source"
+  INSTALL_COMMIT=""
+  SCRIPT_SELF_SHA256="$(sha256sum "${BASH_SOURCE[0]:-$0}" 2>/dev/null | awk '{print $1}')"
+  [ -n "$SCRIPT_SELF_SHA256" ] || SCRIPT_SELF_SHA256="unknown(管道运行无法取脚本文件)"
   STAGED_PKG=""
   PKG_TMP_DIR=""
   if [ "$USE_PREBUILT" -eq 1 ]; then
     if download_prebuilt "$RESOLVED_REF"; then
       INSTALL_SOURCE="prebuilt"
+      INSTALL_COMMIT="$(api_get "$API_BASE/releases/tags/$RESOLVED_REF" 8 2>/dev/null \
+        | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+print((d.get("target_commitish") or "unknown").strip())' 2>/dev/null || true)"
+      [ -n "$INSTALL_COMMIT" ] || INSTALL_COMMIT="unknown(未查到)"
     else
       INSTALL_SOURCE="source"
     fi
@@ -2112,8 +2359,24 @@ main_install() {
   say "  ${C_GRN}安装结束。${C_END}"
 }
 
+# --check --version-only：只做版本对比，不走体检流程（在此短路）。
+if [ "$VERSION_ONLY" -eq 1 ]; then
+  do_version_only
+fi
+
 case "$MODE" in
   install)   main_install ;;
   check)     do_check ;;
+  version-only) do_version_only ;;
   uninstall) do_uninstall ;;
+  update)
+    if [ -n "$VERSION_ARG" ]; then
+      RESOLVED_REF="$(normalize_tag "$VERSION_ARG")"
+    else
+      RESOLVED_REF="$(resolve_version)" || {
+        warn "没拉到线上最新版本，回退到内置 $KNOWN_FALLBACK_VERSION。"
+        RESOLVED_REF="$KNOWN_FALLBACK_VERSION"
+      }
+    fi
+    do_update ;;
 esac

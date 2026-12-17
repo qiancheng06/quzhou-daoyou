@@ -3,22 +3,59 @@
 这份说明面向第一次用命令行的同学。复制粘贴就能装，装完会告诉你成功长什么样；
 万一失败，照着「失败怎么办」那一节的建议重跑即可。
 
-脚本位置：[`install.sh`](install.sh)（仓库根目录）。它同时负责**安装、自检、卸载**三件事。
+脚本位置：[`install.sh`](install.sh)（仓库根目录）。它同时负责**安装、自检、查更新、升级、卸载**五件事。
 
 ---
 
-## 1. 先说结论：三条命令
+## 1. 先说结论：五条命令
 
-**安装**（复制整行到终端，回车，等它跑完）：
+**安装**（复制整行到终端，回车，等它跑完；**永远装当前最新正式版**）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash
 ```
 
+版本号不是写死在脚本里的：安装时实时问 GitHub「最新正式版是哪个」，装的就是那个；
+查不到（没网/限流）才回退到脚本内置的已知版本，并在屏幕上说明。
+
 **体检**（装完随时可跑，只看现状、不改系统）：
 
 ```bash
 sanguai-check
+```
+
+**查有没有新版本**（只查不装）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --check --version-only
+```
+
+输出三种结果，退出码可区分（脚本/自动化用）：
+
+| 屏幕输出 | 退出码 | 含义 |
+| --- | --- | --- |
+| `已是最新：vX.Y.Z` | 0 | 不用动 |
+| `有新版本：vX.Y.Z（当前 vA.B.C）` + 升级命令 | 10 | 该升级了 |
+| `查不到远端最新版本` | 20 | 网络/限流问题，稍后再试 |
+
+**升级到最新版**（数据/配置保留，升级前自动备份旧版本目录，失败自动回滚）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --update
+```
+
+- 已是最新就不会重装（想强制重装加 `--version vX.Y.Z`）；可以重复执行，结果一样。
+- 升级沿用安装时的路线（预编译装的还走预编译）和路径（装回原处）。
+- 聊天数据（`/var/lib/sanxiaoyao/`）、Token、端口、启动器都不会被覆盖或重置。
+- 升级前旧版本会备份到 `程序目录/backup-时间戳/`（路径会打印），自动保留最近 1 份。
+- 出问题时回滚：`sudo rm -rf /opt/sanxiaoyao/current && sudo mv /opt/sanxiaoyao/backup-时间戳 /opt/sanxiaoyao/current`
+
+**卸载**（程序删干净，聊天数据默认保留）：
+
+```bash
+sudo sanguai-uninstall
+# 连聊天记录 / 配置一起删（想彻底清空再加 --purge）：
+sudo sanguai-uninstall --purge
 ```
 
 **卸载**（程序删干净，聊天数据默认保留）：
@@ -105,8 +142,16 @@ curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/insta
 --no-deps               不装系统依赖（你自己已装好时用）
 --no-selftest           装完不自检（不推荐）
 --check                 只体检
+--check --version-only  只对比版本不跑体检（退出码 0/10/20，见第 1 节）
+--update / --upgrade    升级到最新版（保数据、自动备份、失败回滚；见第 1 节）
 --uninstall [--purge]   卸载（--purge 连数据一起删）
 ```
+
+### 3.5 已装旧版？脚本会主动提醒
+
+- 安装菜单（真终端）会先显示：`当前已装 v0.6.1，可升级到 v0.7.0`，并给出升级命令。
+- 升级前的确认也只问一次：`继续升级到 v0.7.0？[Y/n]`（回车=继续）。
+- 非交互 / CI / 管道下**绝不卡住等输入**，自动走默认。
 
 ---
 
@@ -214,7 +259,13 @@ librime 不变；**Windows 预编译包自 2026-12-16 起只提供 B 版**（不
 | 聊天数据 / 配置（**卸载默认保留**） | `/var/lib/sanxiaoyao/` |
 | 用户配置（界面端偏好） | `~/.config/sanxiaoyao/` |
 | 源码 / 编译缓存（源码模式才用） | `~/.cache/sanxiaoyao/` |
-| 安装记录（卸载靠它） | `/opt/sanxiaoyao/.install-state` |
+| 安装记录（卸载 / 查更新 / 升级都靠它） | `/opt/sanxiaoyao/.install-state` |
+| 升级前的旧版本备份（`--update` 产生） | `/opt/sanxiaoyao/backup-时间戳/`（自动保留最近 1 份） |
+
+安装记录里写了：版本、路线（prebuilt / source）、对应源码提交号、安装时间、脚本自身
+SHA-256。`--check --version-only` 和 `--update` 都读它。老版本安装（v0.6.x 及更早）
+没有这份记录，脚本会自动兜底识别（按程序目录探测），不会崩；只是「本机版本」会显示
+`unknown(旧安装无记录)`，升级照样能做。
 
 备份：拷 `/var/lib/sanxiaoyao/` 和 `~/.config/sanxiaoyao/` 就够（程序重装即可）。
 卸载会删程序、启动器、编译缓存；**数据只有加 `--purge` 才删**。

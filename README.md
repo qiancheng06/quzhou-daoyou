@@ -297,7 +297,7 @@ GitHub Actions 在 windows-latest 上整 workspace 构建，把产物按端拆�
 curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash
 ```
 
-- 自动识别 Ubuntu 22.04+ / Debian 12+（x86_64）、装系统依赖、取最新正式版；
+- 自动识别 Ubuntu 22.04+ / Debian 12+（x86_64）、装系统依赖；**永远装当前最新正式版**（运行时问 GitHub Releases，拉不到会明说并回退）；
 - 默认**本机拉源码编译**：装 Rust → `git clone` → `cargo build --release`（约 10~40 分钟，需约 5GB 磁盘）；加 `--prebuilt` 改为**下载官方预编译包**（不装 Rust、不编译，约 3 分钟）；
 - 装完自动跑发布包标准自检（`start.sh --check`，真起后台探活 `/healthz`），全过打印 `PKG-CHECK OK`；
 - 装完就有 `sanguai` `sanguai-server` `sanguai-visitor` `sanguai-merchant` `sanguai-support` `sanguai-check` `sanguai-uninstall` 七条命令。
@@ -306,6 +306,13 @@ curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/insta
 
 ```bash
 sanguai-check                    # 随时体检（只看现状，不改系统）
+
+# 查有没有新版本（退出码：0=已是最新 10=有新版本 20=查不到）：
+curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --check --version-only
+
+# 一键升级到最新版（装回原路径原路线，聊天数据/Token/端口全保留，升级前自动备份）：
+curl -fsSL https://raw.githubusercontent.com/monikalnbo/quzhou-daoyou/main/install.sh | bash -s -- --update
+
 sudo sanguai-uninstall           # 卸载程序，聊天数据保留
 sudo sanguai-uninstall --purge   # 连数据一起删
 # 或者不依赖已装启动器，直接：
