@@ -187,8 +187,12 @@ python3 -I switch_model.py deepseek
   —— 回答里出现菜品图、可点击视频链接，原文事实列出 media，缺失价格/时间照旧明说。
 - 解析后的媒体字段：`evidence/g-media-fields.json`（2 图 + 1 视频，视频带 poster）。
 - 视频可播放性：`evidence/media-ffprobe.txt`、`evidence/media-frame-qingwei.jpg`。
-- 真实 HTTP 状态/响应头：GitHub Actions `recommend_chain` 日志中的 `==== EVIDENCE ...` 行，
-  日志留档见 `evidence/ci-recommend-chain.log`（推送后由 CI 运行产生）。
+- 真实 HTTP 状态/响应头：GitHub Actions **Build Linux run `49995242900`** 中
+  `cargo test ... --test recommend_chain -- --nocapture` 的 `==== EVIDENCE ...` 行，
+  完整日志留档见 `evidence/ci-recommend-chain.log`（230 行，已去掉 CI 前缀）。关键三行：
+  - `GET /api/media/assets/dishes/santouyizhang.png -> 200 image/png`
+  - `GET /api/media/assets/media/demo-qingwei.mp4 Range: bytes=0-99 -> 206 video/mp4 Content-Range: bytes 0-99/21265`
+  - `白名单外路径 404；越界 Range 416`（同一测试内断言通过）
 
 ### G7 商家新增 / 替换素材步骤
 
@@ -231,8 +235,11 @@ python3 -I -m unittest discover -s tests -v
 
 ## 提交记录
 
-- 功能/知识/评测提交：`e59e02c0c52f90092e9bd692ed59a9c01a0f8669`（`e59e02c`，新增 `kb-trial/` 全部内容）
-- 报告补填提交：本条（HEAD），仅补本报告的提交号
+- A~F 功能/知识/评测提交：`e59e02c0c52f90092e9bd692ed59a9c01a0f8669`（`e59e02c`，新增 `kb-trial/` 全部内容）
+- G 功能提交：`6c57a1f`（多图/视频宣传位、`/api/media/*` Range 服务、占位视频、12 条 Python 测试）
+- G 契约修复：`a9d6680`（`/media/*file` 纳入 `docs/api-contract.md`，契约计数 70/84；Linux + 两个 Windows 工作流均绿）
+- CI 取证配置：`dd12175`（`recommend_chain` 加 `--nocapture`；Build Linux run `49995242900` 全绿）
+- 报告补填提交：本条（HEAD），仅补本报告的提交号与 CI 证据
 - 远端：`origin/main`（`https://github.com/monikalnbo/quzhou-daoyou.git`）
 
 ## 未完成 / 受限项（如实列出）
