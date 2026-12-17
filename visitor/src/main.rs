@@ -1439,9 +1439,8 @@ impl VisitorApp {
             &sess,
             now_ms(),
         );
-        // 埋点旁路：访客话里明确要人工（含「人工/真人/找老板」），
-        // 访客端不知道店铺 id，这里留空，服务端收到转人工请求时会带真实 shop_id。
-        if text.contains("人工") || text.contains("真人") || text.contains("找老板") {
+        // 埋点和实际转人工共用一次判断；拒绝转人工时仍然正常发问。
+        if sanguai_visitor::handoff::wants_human(&text) {
             let ts = now_ms();
             telemetry::track_in_session(
                 EventProps::HandoffToHumanRequested(HandoffToHumanRequestedProps {
@@ -1453,8 +1452,8 @@ impl VisitorApp {
                 &sess,
                 ts,
             );
+            self.maybe_request_human(&sess, &text);
         }
-        self.maybe_request_human(&sess, &text);
         self.thinking = true;
         // 又提了新问题：把这句旧回答的「空闲计时」清掉，不归档。
         self.ctx_answered_at = None;
@@ -1586,9 +1585,7 @@ impl VisitorApp {
     /// `waiting_human` 队列，之后每 2 秒增量拉客服回复。同一会话只转一次，
     /// 失败了也不影响原对话（只是没有人工回复）。
     fn maybe_request_human(&mut self, sess: &str, text: &str) {
-        let wants_human =
-            text.contains("人工") || text.contains("真人") || text.contains("找老板");
-        if !wants_human || self.handoff_sent.contains(sess) {
+        if self.handoff_sent.contains(sess) {
             return;
         }
         self.handoff_sent.insert(sess.to_string());
