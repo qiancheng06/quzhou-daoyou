@@ -106,6 +106,7 @@
 | GET | `/shops/{id}` | 一家店的完整数据 | `Shop` |
 | GET | `/shops/recommend?q=` | 按标签/口语词召回店铺卡（≤3 家，未命中返回 `[]`） | `[RecommendCard]` |
 | GET | `/dishes/{file}` | 招牌菜图片（嵌入二进制的白名单 PNG，如 `santouyizhang.png`） | `image/png` |
+| GET | `/media/*file` | 多图 / 视频宣传素材（白名单，如 `assets/dishes/youzha.png`、`assets/media/demo-qingwei.mp4`）；视频支持单段 Range，返回 206/416 | `image/png` / `video/mp4` |
 | POST | `/shops/{id}/qa` | 本店问答新增 | `Shop` |
 | PUT / DELETE | `/shops/{id}/qa/{idx}` | 本店问答改 / 删 | `Shop` |
 | GET | `/report/weekly` | 周报十件事 | `WeeklyReport` |
