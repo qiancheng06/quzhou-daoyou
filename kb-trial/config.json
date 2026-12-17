@@ -1,0 +1,22 @@
+{
+  "provider": "offline",
+  "top_k": 6,
+  "deepseek": {
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "timeout_sec": 60
+  },
+  "ollama": {
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen2.5:7b",
+    "timeout_sec": 120
+  },
+  "gateway": {
+    "base_url_env": "ANTHROPIC_BASE_URL",
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "model_env": "ANTHROPIC_MODEL",
+    "model": "deepseek-v4.1-flash",
+    "timeout_sec": 90
+  }
+}
