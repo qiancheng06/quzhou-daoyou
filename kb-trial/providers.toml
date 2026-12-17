@@ -1,0 +1,79 @@
+# 多平台模型配置：换平台只改这里（或 switch_model.py），业务逻辑和知识库不动。
+#
+# 每个 [providers.名字] 就是一套 profile：
+#   base_url        OpenAI 兼容地址；以 /v1 结尾会拼 /chat/completions，否则拼 /v1/chat/completions
+#   model           平台上的模型名
+#   api_style       openai（默认）/ anthropic / offline
+#   api_key_env     从哪个环境变量读 key；留空表示不需要 key（如 Ollama）
+#   requires_key    没有 key 时是否直接报错；自定义无鉴权中转可设 false
+#   json_mode       是否发送 response_format={"type":"json_object"}；个别中转不支持可设 false
+#   temperature / timeout_sec / max_tokens
+#
+# 本机选择与临时覆盖写在 local.json（已 gitignore），不会提交。
+
+default = "offline"
+top_k = 6
+
+[providers.offline]
+name = "离线模板（不联网）"
+api_style = "offline"
+
+[providers.deepseek]
+name = "DeepSeek 官方"
+base_url = "https://api.deepseek.com"
+base_url_env = "DEEPSEEK_BASE_URL"
+model = "deepseek-chat"
+model_env = "DEEPSEEK_MODEL"
+api_key_env = "DEEPSEEK_API_KEY"
+api_style = "openai"
+temperature = 0.3
+timeout_sec = 60
+max_tokens = 1600
+
+[providers.openai]
+name = "OpenAI 官方"
+base_url = "https://api.openai.com/v1"
+base_url_env = "OPENAI_BASE_URL"
+model = "gpt-4o-mini"
+model_env = "OPENAI_MODEL"
+api_key_env = "OPENAI_API_KEY"
+api_style = "openai"
+temperature = 0.3
+timeout_sec = 60
+max_tokens = 1600
+
+[providers.ollama]
+name = "Ollama 本地"
+base_url = "http://127.0.0.1:11434/v1"
+base_url_env = "OLLAMA_BASE_URL"
+model = "qwen2.5:7b"
+model_env = "OLLAMA_MODEL"
+api_key_env = ""
+api_style = "openai"
+temperature = 0.3
+timeout_sec = 120
+max_tokens = 1600
+
+[providers.gateway]
+name = "Anthropic 兼容网关（旧）"
+base_url = ""
+base_url_env = "ANTHROPIC_BASE_URL"
+model = "deepseek-v4.1-flash"
+model_env = "ANTHROPIC_MODEL"
+api_key_env = "ANTHROPIC_API_KEY"
+api_style = "anthropic"
+temperature = 0.3
+timeout_sec = 90
+max_tokens = 1600
+
+# 任意 OpenAI 兼容平台/中转/自建网关：用 switch_model.py --set-base-url / --set-model 填。
+[providers.custom]
+name = "自定义 OpenAI 兼容平台"
+base_url = ""
+model = ""
+api_key_env = "CUSTOM_API_KEY"
+requires_key = false
+api_style = "openai"
+temperature = 0.3
+timeout_sec = 90
+max_tokens = 1600

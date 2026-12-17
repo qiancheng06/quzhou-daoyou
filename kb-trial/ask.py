@@ -39,8 +39,12 @@ def localize_images(text: str, mode: str) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="衢州导游 · 软匹配 + AI 推断 demo")
     ap.add_argument("question", help="游客问题，口语化即可")
-    ap.add_argument("--top-k", type=int, default=None, help="召回候选数，默认读 config.json")
-    ap.add_argument("--provider", default=None, help="临时覆盖：offline/deepseek/ollama/gateway")
+    ap.add_argument("--top-k", type=int, default=None, help="召回候选数，默认读 providers.toml")
+    ap.add_argument(
+        "--provider",
+        default=None,
+        help="临时覆盖平台（providers.toml 里的名字，如 deepseek/openai/ollama/custom）",
+    )
     ap.add_argument("--json", action="store_true", help="输出完整 JSON（含候选和 prompt）")
     ap.add_argument("--save", default=None, help="把本次结果存成 Markdown（用于留证据）")
     ap.add_argument("--quiet", action="store_true", help="只输出回答，不打印候选表")
@@ -48,6 +52,13 @@ def main(argv=None) -> int:
 
     cfg = ai.load_config()
     provider = (args.provider or cfg.get("provider") or "offline").lower()
+    if provider not in cfg["providers"]:
+        print(
+            f"未知 provider：{provider}；可选：{', '.join(cfg['providers'])}\n"
+            "用 python3 -I switch_model.py --list 查看平台配置。",
+            file=sys.stderr,
+        )
+        return 2
     top_k = args.top_k or int(cfg.get("top_k", 6))
 
     entries = load_vault()

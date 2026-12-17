@@ -13,6 +13,7 @@
 6. 回答用中文口语，像本地导游在聊天；不要堆砌表格；不要复述整个资料库。
 7. 候选里有 images 时，可以在 answer 里用 Markdown 图片语法展示，例如 ![招牌菜](assets/dishes/xxx.png)；没有图就不要编图片路径。
 8. 候选里有 media 时（已按门头 → 环境 → 菜品 → 宣传片排序）：图片最多展示 2 张；视频只能用 Markdown 链接给出可点击地址，例如 [宣传片](assets/media/xxx.mp4)，需要封面就再用 poster 路径展示一张图片。不要把视频写成图片，也不要编 media 里没有的路径。
+9. 如果回答里明确推荐了某个商家/景点，额外填 cards 数组；没有明确推荐就给空数组。卡片字段只能从对应候选原样复制或改写措辞，id、图片路径、视频路径、poster 都不能编。价格/营业时间候选没写就留空字符串，不要猜。
 
 【输出格式】
 只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外解释。字段如下：
@@ -22,16 +23,33 @@
   "inferences": [{"claim": "一句合理推断", "basis": "依据哪个条目的标签/正文"}],
   "missing": ["明确价格", "明确营业时间"],
   "used_entries": ["候选条目 id"],
-  "confidence": "high | medium | low"
+  "confidence": "high | medium | low",
+  "cards": [
+    {
+      "id": "候选条目 id",
+      "title": "卡片标题",
+      "type": "商家 | 景点 | 传说 | FAQ",
+      "area": "区县/街区，没有就空字符串",
+      "summary": "一句话摘要",
+      "price": "候选原文价格，没有就空字符串",
+      "hours": "候选原文营业时间，没有就空字符串",
+      "images": ["assets/dishes/xxx.png"],
+      "media": [
+        {"type": "image", "path": "assets/dishes/xxx.png", "poster": "", "caption": "", "role": "菜品"},
+        {"type": "video", "path": "assets/media/xxx.mp4", "poster": "assets/dishes/xxx.png", "caption": "", "role": "宣传片"}
+      ]
+    }
+  ]
 }
 
 facts 只放候选里明确写出的事实；inferences 只放你推出来的话；两者不要混。
+cards 是给前端/客户端直接渲染的推荐卡片：images 只放图片路径，media 放多图+视频（视频必须有 poster），没有就空数组。
 ---USER---
 游客的问题：
 {question}
 
 下面是软匹配召回出来的候选资料（按检索分数排序，但分数只是参考，你要自己判断相关性）。
-每个候选包含 id、标题、类型、区域、标签、价格、营业时间、图片、摘要、正文、核实说明、检索分数和命中理由：
+每个候选包含 id、标题、类型、区域、标签、价格、营业时间、图片、多图/视频 media、摘要、正文、核实说明、检索分数和命中理由：
 
 {candidates}
 

@@ -1,0 +1,41 @@
+== B4 兼容性实测环境（2026-12-17T15:31:04+08:00） ==
+
+-- 1) Ollama 127.0.0.1:11434 --
+curl: (7) Failed to connect to 127.0.0.1 port 11434 after 0 ms: Could not connect to server
+
+-- 2) Studio 网关 OpenAI 端点 --
+HTTP 401
+{"error":"Unauthorized"}
+
+-- 3) Studio 网关 Anthropic 端点（本地转换代理的上游） --
+HTTP 200 elapsed=6.991889s
+{"id":"resp_03AaKC6XSHwKiHQQAAAACzBqPNAgH5TXJUgc-gIgCMatdXXAgDjYs","type":"message","role":"assistant","model":"deepseek-v4.1-flash","content":[{"type":"text","text":"收到"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":34,"output_tokens":2}}
+
+== 结论与实测方式 ==
+Ollama 未安装/未启动；Studio 网关只提供 Anthropic /v1/messages（其 OpenAI 路径 401）。
+因此 B4 采用「本地只读转换代理」验证 OpenAI 兼容层：
+- 代理仅存在于 /tmp/oai_proxy.py，不属于交付物、未提交仓库；
+- 监听 http://127.0.0.1:18080/v1，把 /v1/chat/completions 转成上游 /v1/messages，
+  再把结果转回 OpenAI choices 格式；上游是真实运行的 Studio 网关模型 deepseek-v4.1-flash；
+- 上游会先输出 thinking，代理把 max_tokens 下限抬到 8000，避免 1600 预算全被思考占用。
+这不是 Ollama，也不是公网中转，只用于证明「只改 baseURL + model，业务代码零改动」。
+
+-- 代理冒烟请求（curl） --
+POST http://127.0.0.1:18080/v1/chat/completions
+{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"只回复：收到"}],"max_tokens":20}
+返回：
+{"id":"...","object":"chat.completion","model":"deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"收到"},"finish_reason":"stop"}],"usage":{"prompt_tokens":34,"completion_tokens":2,"total_tokens":36}}
+
+-- 通过自定义 OpenAI 兼容 profile 实跑 ask.py（未改任何业务代码） --
+命令：python3 -I switch_model.py --provider custom --set-base-url http://127.0.0.1:18080/v1 --set-model deepseek-v4.1-flash --no-input
+然后：python3 -I ask.py "带娃去哪玩" --provider custom --json
+结果：mode=model provider=custom model=deepseek-v4.1-flash http_status=200 elapsed_ms=11583
+      usage={"prompt_tokens":78,"completion_tokens":1566,"total_tokens":1644}
+输出校验：python3 -I validate_output.py /tmp/proxy-ask.json --check-paths
+          => [OK] 输出符合约定 schema（含路径存在性检查）；warnings=0。
+完整返回见 b-custom-endpoint-ask.json。
+
+-- 补充：旧 Anthropic 网关 profile 直连 --
+python3 -I ask.py "带娃去哪玩" --provider gateway
+HTTP 200，但该模型把 1600 max_tokens 全用于 thinking，返回 JSON 被截断，
+离线兜底并报 JSONDecodeError；因此网关 profile 保留兼容，不作为主推平台。

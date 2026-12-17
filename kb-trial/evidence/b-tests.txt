@@ -1,0 +1,28 @@
+test_env_key_and_url_building (test_retrieval.ProviderConfigTest.test_env_key_and_url_building) ... ok
+test_local_override_and_env_precedence (test_retrieval.ProviderConfigTest.test_local_override_and_env_precedence) ... ok
+test_missing_key_is_reported_without_value (test_retrieval.ProviderConfigTest.test_missing_key_is_reported_without_value) ... ok
+test_noauth_platform_allows_empty_key (test_retrieval.ProviderConfigTest.test_noauth_platform_allows_empty_key) ... ok
+test_registry_has_expected_platforms (test_retrieval.ProviderConfigTest.test_registry_has_expected_platforms) ... ok
+test_unknown_provider_lists_choices (test_retrieval.ProviderConfigTest.test_unknown_provider_lists_choices) ... ok
+test_all_questions_hit_top5 (test_retrieval.SoftMatchTest.test_all_questions_hit_top5) ... ok
+test_always_returns_candidates_without_keyword (test_retrieval.SoftMatchTest.test_always_returns_candidates_without_keyword) ... ok
+test_at_least_10_paraphrases_miss_baseline (test_retrieval.SoftMatchTest.test_at_least_10_paraphrases_miss_baseline) ... ok
+test_offline_does_not_invent_price (test_retrieval.SoftMatchTest.test_offline_does_not_invent_price) ... ok
+test_offline_says_unknown_for_unrelated (test_retrieval.SoftMatchTest.test_offline_says_unknown_for_unrelated) ... ok
+test_bad_image_path_detected (test_retrieval.ValidateOutputTest.test_bad_image_path_detected) ... ok
+test_extracts_raw_from_ask_output (test_retrieval.ValidateOutputTest.test_extracts_raw_from_ask_output) ... ok
+test_missing_sections_fail (test_retrieval.ValidateOutputTest.test_missing_sections_fail) ... ok
+test_valid_payload_passes (test_retrieval.ValidateOutputTest.test_valid_payload_passes) ... ok
+test_video_without_poster_fails (test_retrieval.ValidateOutputTest.test_video_without_poster_fails) ... ok
+test_bad_media_is_dropped (test_retrieval.VaultIntegrityTest.test_bad_media_is_dropped) ... ok
+test_entry_count_and_types (test_retrieval.VaultIntegrityTest.test_entry_count_and_types) ... ok
+test_ids_unique (test_retrieval.VaultIntegrityTest.test_ids_unique) ... ok
+test_image_paths_exist (test_retrieval.VaultIntegrityTest.test_image_paths_exist) ... ok
+test_media_paths_exist_and_video_has_poster (test_retrieval.VaultIntegrityTest.test_media_paths_exist_and_video_has_poster) ... ok
+test_related_ids_exist (test_retrieval.VaultIntegrityTest.test_related_ids_exist) ... ok
+test_required_frontmatter (test_retrieval.VaultIntegrityTest.test_required_frontmatter) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 3.593s
+
+OK

@@ -1,0 +1,235 @@
+{
+  "question": "衢州哪家吃饭有情调",
+  "provider": "deepseek",
+  "top_k": 6,
+  "candidates": [
+    {
+      "id": "hebian",
+      "title": "河边小灶（样板）",
+      "type": "商家",
+      "score": 0.5799,
+      "bm25": 0.8355,
+      "fuzzy": 0.0,
+      "concept": 1.0,
+      "prior": 0.06,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "有情调",
+        "美食"
+      ],
+      "reasons": [
+        "概念命中：有情调、美食",
+        "词面依据：有情调、情调、吃、吃饭",
+        "正文词面相关 BM25=0.84",
+        "类型/条件加成 +0.06"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/shops/hebian.md"
+    },
+    {
+      "id": "zhushu",
+      "title": "来衢州住哪里方便",
+      "type": "FAQ",
+      "score": 0.3946,
+      "bm25": 0.082,
+      "fuzzy": 0.2263,
+      "concept": 1.0,
+      "prior": 0.0,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "有情调",
+        "美食"
+      ],
+      "reasons": [
+        "概念命中：有情调、美食",
+        "词面依据：安静、吃"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/faq/zhushu.md"
+    },
+    {
+      "id": "minsu",
+      "title": "烂柯山下小院",
+      "type": "商家",
+      "score": 0.3788,
+      "bm25": 0.7242,
+      "fuzzy": 0.0,
+      "concept": 0.5,
+      "prior": 0.06,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "有情调"
+      ],
+      "reasons": [
+        "概念命中：有情调",
+        "词面依据：有情调、情调",
+        "正文词面相关 BM25=0.72",
+        "类型/条件加成 +0.06"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/shops/minsu.md"
+    },
+    {
+      "id": "yeshi",
+      "title": "衢州夜宵去哪吃",
+      "type": "FAQ",
+      "score": 0.3011,
+      "bm25": 0.3135,
+      "fuzzy": 0.3096,
+      "concept": 0.5,
+      "prior": 0.0,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "美食"
+      ],
+      "reasons": [
+        "概念命中：美食",
+        "词面依据：美食、吃",
+        "正文词面相关 BM25=0.31"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/faq/yeshi.md"
+    },
+    {
+      "id": "santouyizhang",
+      "title": "三头一掌是什么",
+      "type": "FAQ",
+      "score": 0.2863,
+      "bm25": 0.3083,
+      "fuzzy": 0.2142,
+      "concept": 0.5,
+      "prior": 0.0,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "美食"
+      ],
+      "reasons": [
+        "概念命中：美食",
+        "词面依据：美食、吃",
+        "正文词面相关 BM25=0.31"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/faq/santouyizhang.md"
+    },
+    {
+      "id": "yutian",
+      "title": "下雨天在衢州玩什么",
+      "type": "FAQ",
+      "score": 0.2614,
+      "bm25": 0.2505,
+      "fuzzy": 0.1522,
+      "concept": 0.5,
+      "prior": 0.0,
+      "penalty": 0.0,
+      "name_bonus": 0.0,
+      "matched_concepts": [
+        "美食"
+      ],
+      "reasons": [
+        "概念命中：美食",
+        "词面依据：吃、吃饭",
+        "正文词面相关 BM25=0.25"
+      ],
+      "path": "/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/kb-trial/vault/faq/yutian.md"
+    }
+  ],
+  "result": {
+    "answer": "想找有情调吃饭的地方，资料库里最对得上的是信安湖边的「河边小灶」——窗边位一开灯就能看到湖，小情侣约会、两个人安静吃顿饭挺合适，招牌是小笼粿和豆腐丸，口味还能做不辣或微辣。\n\n![小笼粿](assets/dishes/xiaolongkui.png)\n![豆腐丸](assets/dishes/douding.png)\n\n它家小桌可以电话预留，但得看店家当天怎么答复；人均和营业时间资料里没写死，以店家当天公告为准。另外烂柯山脚的「烂柯山下小院」晚上院子里能看星星、环境安静，不过那是民宿，不是吃饭的地儿，适合住一晚。",
+    "facts": [
+      {
+        "claim": "河边小灶位于柯城区信安湖畔，有窗边位，晚上开灯后能看到信安湖。",
+        "source": "hebian"
+      },
+      {
+        "claim": "河边小灶招牌是小笼粿（皮薄馅足，一笼六个）和豆腐丸（一勺鲜汤）。",
+        "source": "hebian"
+      },
+      {
+        "claim": "河边小灶小桌可以电话预留，以店家当天答复为准；口味可做不辣或微辣。",
+        "source": "hebian"
+      },
+      {
+        "claim": "烂柯山下小院是烂柯山景区旁的民宿，院子晚上能看到星星，环境安静。",
+        "source": "minsu"
+      }
+    ],
+    "inferences": [
+      {
+        "claim": "河边小灶适合小情侣约会、两个人安静吃饭，且不心疼钱包。",
+        "basis": "hebian 的标签「有情调」「适合约会」「性价比高」及正文「适合场景」"
+      },
+      {
+        "claim": "烂柯山下小院更适合住宿而非吃饭。",
+        "basis": "minsu 的类型为「商家/民宿」，标签含「住宿」"
+      }
+    ],
+    "missing": [
+      "明确价格",
+      "明确营业时间"
+    ],
+    "used_entries": [
+      "hebian",
+      "minsu"
+    ],
+    "confidence": "medium",
+    "cards": [
+      {
+        "id": "hebian",
+        "title": "河边小灶（样板）",
+        "type": "商家",
+        "area": "柯城区·信安湖畔",
+        "summary": "信安湖边的小灶馆子，窗边位一开灯就有情调，招牌小笼粿和豆腐丸。",
+        "price": "样板演示未提供人均；以店家当日菜单为准",
+        "hours": "11:00-21:00（样板演示，以实际为准）",
+        "images": [
+          "assets/dishes/xiaolongkui.png",
+          "assets/dishes/douding.png"
+        ],
+        "media": [
+          {
+            "type": "image",
+            "path": "assets/dishes/xiaolongkui.png",
+            "poster": "",
+            "caption": "小笼粿，皮薄馅足",
+            "role": "菜品"
+          },
+          {
+            "type": "image",
+            "path": "assets/dishes/douding.png",
+            "poster": "",
+            "caption": "豆腐丸，一勺鲜汤",
+            "role": "菜品"
+          },
+          {
+            "type": "video",
+            "path": "assets/media/demo-hebian.mp4",
+            "poster": "assets/dishes/xiaolongkui.png",
+            "caption": "样板宣传片：小笼粿与豆腐丸轮播（生成占位，非实拍）",
+            "role": "宣传片"
+          }
+        ]
+      }
+    ],
+    "mode": "model",
+    "provider": "deepseek",
+    "provider_name": "DeepSeek 官方",
+    "model": "deepseek-flash",
+    "raw": "{\n  \"answer\": \"想找有情调吃饭的地方，资料库里最对得上的是信安湖边的「河边小灶」——窗边位一开灯就能看到湖，小情侣约会、两个人安静吃顿饭挺合适，招牌是小笼粿和豆腐丸，口味还能做不辣或微辣。\\n\\n![小笼粿](assets/dishes/xiaolongkui.png)\\n![豆腐丸](assets/dishes/douding.png)\\n\\n它家小桌可以电话预留，但得看店家当天怎么答复；人均和营业时间资料里没写死，以店家当天公告为准。另外烂柯山脚的「烂柯山下小院」晚上院子里能看星星、环境安静，不过那是民宿，不是吃饭的地儿，适合住一晚。\",\n  \"facts\": [\n    {\"claim\": \"河边小灶位于柯城区信安湖畔，有窗边位，晚上开灯后能看到信安湖。\", \"source\": \"hebian\"},\n    {\"claim\": \"河边小灶招牌是小笼粿（皮薄馅足，一笼六个）和豆腐丸（一勺鲜汤）。\", \"source\": \"hebian\"},\n    {\"claim\": \"河边小灶小桌可以电话预留，以店家当天答复为准；口味可做不辣或微辣。\", \"source\": \"hebian\"},\n    {\"claim\": \"烂柯山下小院是烂柯山景区旁的民宿，院子晚上能看到星星，环境安静。\", \"source\": \"minsu\"}\n  ],\n  \"inferences\": [\n    {\"claim\": \"河边小灶适合小情侣约会、两个人安静吃饭，且不心疼钱包。\", \"basis\": \"hebian 的标签「有情调」「适合约会」「性价比高」及正文「适合场景」\"},\n    {\"claim\": \"烂柯山下小院更适合住宿而非吃饭。\", \"basis\": \"minsu 的类型为「商家/民宿」，标签含「住宿」\"}\n  ],\n  \"missing\": [\"明确价格\", \"明确营业时间\"],\n  \"used_entries\": [\"hebian\", \"minsu\"],\n  \"confidence\": \"medium\",\n  \"cards\": [\n    {\n      \"id\": \"hebian\",\n      \"title\": \"河边小灶（样板）\",\n      \"type\": \"商家\",\n      \"area\": \"柯城区·信安湖畔\",\n      \"summary\": \"信安湖边的小灶馆子，窗边位一开灯就有情调，招牌小笼粿和豆腐丸。\",\n      \"price\": \"样板演示未提供人均；以店家当日菜单为准\",\n      \"hours\": \"11:00-21:00（样板演示，以实际为准）\",\n      \"images\": [\"assets/dishes/xiaolongkui.png\", \"assets/dishes/douding.png\"],\n      \"media\": [\n        {\"type\": \"image\", \"path\": \"assets/dishes/xiaolongkui.png\", \"poster\": \"\", \"caption\": \"小笼粿，皮薄馅足\", \"role\": \"菜品\"},\n        {\"type\": \"image\", \"path\": \"assets/dishes/douding.png\", \"poster\": \"\", \"caption\": \"豆腐丸，一勺鲜汤\", \"role\": \"菜品\"},\n        {\"type\": \"video\", \"path\": \"assets/media/demo-hebian.mp4\", \"poster\": \"assets/dishes/xiaolongkui.png\", \"caption\": \"样板宣传片：小笼粿与豆腐丸轮播（生成占位，非实拍）\", \"role\": \"宣传片\"}\n      ]\n    }\n  ]\n}",
+    "offline": false,
+    "prompt_system": "你是「衢州导游 · 三小妖上岗」的讲解员。你的任务不是做关键词匹配，而是先理解游客真正想问什么，再从候选资料里挑出真正相关的内容，组织成自然、口语化的回答。\n\n【必须遵守的硬规则】\n1. 只有候选资料里明确写出的内容，才能当成「原文事实」。候选资料没写的，不许补。\n2. 价格、门票、营业时间、开放时间、地址、电话、预约规则：候选资料没有明确写出数字/地点，就在 missing 里写「明确价格」「明确营业时间」「明确地址」等，并在 answer 里如实说「资料里没有写死，以官方/店家当天公告为准」。绝对不许猜一个数字或地址。\n3. 允许你做三件事：\n   - 判断相关性：候选分数低不代表一定无关，分数高也不代表一定相关，你自己读内容判断；\n   - 换说法：把「适合约会」说成「小情侣去挺合适」，把「性价比高」说成「不心疼钱包」；\n   - 组合多条：把店、景点、传说、路线组合成一句自然回答。\n4. 但所有推断都必须是「合理推断」，要能从候选的标签、正文、类型推出来，并写进 inferences，注明依据。不要把推断伪装成事实。\n5. 如果候选里确实没有相关内容，answer 里直接说「资料库里没有查到」，不要硬推荐，不要编。判断时先看标题、标签、正文是否真的和问题沾边；如果所有候选的检索分数都很低（例如都低于 0.3），且内容与问题明显无关（比如问计算机、写代码），就按这条回答，不要拿一个低分条目硬凑。\n6. 回答用中文口语，像本地导游在聊天；不要堆砌表格；不要复述整个资料库。\n7. 候选里有 images 时，可以在 answer 里用 Markdown 图片语法展示，例如 ![招牌菜](assets/dishes/xxx.png)；没有图就不要编图片路径。\n8. 候选里有 media 时（已按门头 → 环境 → 菜品 → 宣传片排序）：图片最多展示 2 张；视频只能用 Markdown 链接给出可点击地址，例如 [宣传片](assets/media/xxx.mp4)，需要封面就再用 poster 路径展示一张图片。不要把视频写成图片，也不要编 media 里没有的路径。\n9. 如果回答里明确推荐了某个商家/景点，额外填 cards 数组；没有明确推荐就给空数组。卡片字段只能从对应候选原样复制或改写措辞，id、图片路径、视频路径、poster 都不能编。价格/营业时间候选没写就留空字符串，不要猜。\n\n【输出格式】\n只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外解释。字段如下：\n{\n  \"answer\": \"自然口语回答，可以分 1-3 段；提到图片时用 Markdown\",\n  \"facts\": [{\"claim\": \"一句原文事实\", \"source\": \"候选条目的 id\"}],\n  \"inferences\": [{\"claim\": \"一句合理推断\", \"basis\": \"依据哪个条目的标签/正文\"}],\n  \"missing\": [\"明确价格\", \"明确营业时间\"],\n  \"used_entries\": [\"候选条目 id\"],\n  \"confidence\": \"high | medium | low\",\n  \"cards\": [\n    {\n      \"id\": \"候选条目 id\",\n      \"title\": \"卡片标题\",\n      \"type\": \"商家 | 景点 | 传说 | FAQ\",\n      \"area\": \"区县/街区，没有就空字符串\",\n      \"summary\": \"一句话摘要\",\n      \"price\": \"候选原文价格，没有就空字符串\",\n      \"hours\": \"候选原文营业时间，没有就空字符串\",\n      \"images\": [\"assets/dishes/xxx.png\"],\n      \"media\": [\n        {\"type\": \"image\", \"path\": \"assets/dishes/xxx.png\", \"poster\": \"\", \"caption\": \"\", \"role\": \"菜品\"},\n        {\"type\": \"video\", \"path\": \"assets/media/xxx.mp4\", \"poster\": \"assets/dishes/xxx.png\", \"caption\": \"\", \"role\": \"宣传片\"}\n      ]\n    }\n  ]\n}\n\nfacts 只放候选里明确写出的事实；inferences 只放你推出来的话；两者不要混。\ncards 是给前端/客户端直接渲染的推荐卡片：images 只放图片路径，media 放多图+视频（视频必须有 poster），没有就空数组。",
+    "prompt_user": "游客的问题：\n衢州哪家吃饭有情调\n\n下面是软匹配召回出来的候选资料（按检索分数排序，但分数只是参考，你要自己判断相关性）。\n每个候选包含 id、标题、类型、区域、标签、价格、营业时间、图片、多图/视频 media、摘要、正文、核实说明、检索分数和命中理由：\n\n[\n  {\n    \"id\": \"hebian\",\n    \"title\": \"河边小灶（样板）\",\n    \"type\": \"商家\",\n    \"subtype\": \"小馆（样板演示，非真实商家）\",\n    \"area\": \"柯城区·信安湖畔\",\n    \"tags\": [\n      \"有情调\",\n      \"适合约会\",\n      \"性价比高\",\n      \"本地特色\"\n    ],\n    \"price\": \"样板演示未提供人均；以店家当日菜单为准\",\n    \"hours\": \"11:00-21:00（样板演示，以实际为准）\",\n    \"images\": [\n      \"assets/dishes/xiaolongkui.png\",\n      \"assets/dishes/douding.png\"\n    ],\n    \"media\": [\n      {\n        \"type\": \"image\",\n        \"path\": \"assets/dishes/xiaolongkui.png\",\n        \"caption\": \"小笼粿，皮薄馅足\",\n        \"role\": \"菜品\"\n      },\n      {\n        \"type\": \"image\",\n        \"path\": \"assets/dishes/douding.png\",\n        \"caption\": \"豆腐丸，一勺鲜汤\",\n        \"role\": \"菜品\"\n      },\n      {\n        \"type\": \"video\",\n        \"path\": \"assets/media/demo-hebian.mp4\",\n        \"poster\": \"assets/dishes/xiaolongkui.png\",\n        \"caption\": \"样板宣传片：小笼粿与豆腐丸轮播（生成占位，非实拍）\",\n        \"role\": \"宣传片\"\n      }\n    ],\n    \"summary\": \"信安湖边的小灶馆子，窗边位一开灯就有情调。\",\n    \"verified\": \"样板演示数据（非真实商家）\",\n    \"body\": \"## 一句话\\n信安湖边的小灶馆子，窗边位一开灯就有情调。\\n\\n## 事实\\n- 招牌：小笼粿（皮薄馅足，一笼六个）、豆腐丸（一勺鲜汤）。\\n- 有窗边位，晚上开灯后能看到信安湖。\\n- 小桌可以电话预留，以店家当天答复为准。\\n- 口味可做不辣或微辣，吃不了辣的人也能点菜（样板说明）。\\n\\n## 适合场景\\n- 小情侣约会、两个人安静吃饭、想性价比高又有点氛围。\",\n    \"retrieval_score\": 0.58,\n    \"retrieval_reasons\": [\n      \"概念命中：有情调、美食\",\n      \"词面依据：有情调、情调、吃、吃饭\",\n      \"正文词面相关 BM25=0.84\",\n      \"类型/条件加成 +0.06\"\n    ]\n  },\n  {\n    \"id\": \"zhushu\",\n    \"title\": \"来衢州住哪里方便\",\n    \"type\": \"FAQ\",\n    \"subtype\": \"住宿\",\n    \"area\": \"衢州\",\n    \"tags\": [\n      \"住宿\",\n      \"住宿推荐\"\n    ],\n    \"price\": \"以各酒店/民宿当日房价为准\",\n    \"hours\": \"\",\n    \"images\": [],\n    \"media\": [],\n    \"summary\": \"第一次来住水亭门/老城附近方便吃喝逛；想安静可住烂柯山脚民宿。\",\n    \"verified\": \"住宿建议；具体价格未写死\",\n    \"body\": \"## 一句话\\n第一次来住水亭门/老城附近方便吃喝逛；想安静可住烂柯山脚民宿。\\n\\n## 事实\\n- 第一次来衢州，住水亭门、老城附近，走路就能吃喝逛。\\n- 想安静、第二天爬烂柯山，可以住烂柯山脚的民宿。\\n- 具体酒店/民宿价格以当日房价为准。\\n\\n## 适合场景\\n- 订房前选区域、周末过夜、带老人小孩找方便的住处。\",\n    \"retrieval_score\": 0.395,\n    \"retrieval_reasons\": [\n      \"概念命中：有情调、美食\",\n      \"词面依据：安静、吃\"\n    ]\n  },\n  {\n    \"id\": \"minsu\",\n    \"title\": \"烂柯山下小院\",\n    \"type\": \"商家\",\n    \"subtype\": \"民宿（样板演示，非真实商家）\",\n    \"area\": \"柯城区·烂柯山景区旁\",\n    \"tags\": [\n      \"有情调\",\n      \"适合约会\",\n      \"适合拍照\",\n      \"住宿\"\n    ],\n    \"price\": \"样板价：大床房 268 元/晚，双床房 298 元/晚，亲子房 398 元/晚，均含双早（演示数据，节假日浮动）\",\n    \"hours\": \"入住 14:00 后，退房 12:00 前（样板演示）\",\n    \"images\": [],\n    \"media\": [],\n    \"summary\": \"烂柯山脚的小院民宿，晚上院子里能看星星，安静。\",\n    \"verified\": \"样板演示数据（非真实商家），价格仅用于演示\",\n    \"body\": \"## 一句话\\n烂柯山脚的小院民宿，晚上院子里能看星星。\\n\\n## 事实\\n- 房型样板价：大床房 268 元/晚，双床房 298 元/晚，亲子房 398 元/晚，都含双早；节假日会浮动。\\n- 下午 2 点后入住，中午 12 点前退房；提前到或晚退可以商量。\\n- 院子晚上能看到星星，环境安静。\\n- 离烂柯山景区近，适合第二天一早上去。\\n\\n## 适合场景\\n- 小情侣过周末、想安静住一晚、第二天爬烂柯山。\",\n    \"retrieval_score\": 0.379,\n    \"retrieval_reasons\": [\n      \"概念命中：有情调\",\n      \"词面依据：有情调、情调\",\n      \"正文词面相关 BM25=0.72\",\n      \"类型/条件加成 +0.06\"\n    ]\n  },\n  {\n    \"id\": \"yeshi\",\n    \"title\": \"衢州夜宵去哪吃\",\n    \"type\": \"FAQ\",\n    \"subtype\": \"美食\",\n    \"area\": \"衢州\",\n    \"tags\": [\n      \"美食\",\n      \"夜宵\",\n      \"行程\"\n    ],\n    \"price\": \"以店家菜单为准\",\n    \"hours\": \"以店家营业时间为准\",\n    \"images\": [\n      \"assets/dishes/santouyizhang.png\",\n      \"assets/dishes/youzha.png\"\n    ],\n    \"media\": [],\n    \"summary\": \"夜宵可以吃三头一掌、油炸馃，马站底一带小馆子多，水亭门也有夜宵。\",\n    \"verified\": \"推荐建议；具体店家信息未写死\",\n    \"body\": \"## 一句话\\n夜宵可以吃三头一掌、油炸馃，马站底一带小馆子多，水亭门也有夜宵。\\n\\n## 事实\\n- 衢州夜宵常见三头一掌、油炸馃一类。\\n- 马站底一带小馆子多，适合朋友小聚。\\n- 水亭门街区晚上也有吃的逛的。\\n- 具体店家营业时间和价格以现场为准。\\n\\n## 适合场景\\n- 晚上想吃宵夜、朋友小聚、吃完散步。\",\n    \"retrieval_score\": 0.301,\n    \"retrieval_reasons\": [\n      \"概念命中：美食\",\n      \"词面依据：美食、吃\",\n      \"正文词面相关 BM25=0.31\"\n    ]\n  },\n  {\n    \"id\": \"santouyizhang\",\n    \"title\": \"三头一掌是什么\",\n    \"type\": \"FAQ\",\n    \"subtype\": \"美食\",\n    \"area\": \"衢州\",\n    \"tags\": [\n      \"美食\",\n      \"本地特色\",\n      \"三头一掌\"\n    ],\n    \"price\": \"按店家和分量计价，以菜单为准\",\n    \"hours\": \"以店家营业时间为准\",\n    \"images\": [\n      \"assets/dishes/santouyizhang.png\"\n    ],\n    \"media\": [],\n    \"summary\": \"三头一掌是鸭头、兔头、鱼头、鸭掌，卤味香辣，衢州夜宵代表。\",\n    \"verified\": \"公开饮食资料；具体店家价格未写死\",\n    \"body\": \"## 一句话\\n三头一掌是鸭头、兔头、鱼头、鸭掌，卤味香辣，衢州夜宵代表。\\n\\n## 事实\\n- “三头一掌”指鸭头、兔头、鱼头、鸭掌，是衢州常见的卤味组合。\\n- 口味偏香辣，各家卤方不同，辣度可以问店家。\\n- 适合当夜宵、下酒菜；价格按店家和分量算。\\n\\n## 适合场景\\n- 第一次来衢州想尝本地味、晚上吃夜宵、朋友小聚。\",\n    \"retrieval_score\": 0.286,\n    \"retrieval_reasons\": [\n      \"概念命中：美食\",\n      \"词面依据：美食、吃\",\n      \"正文词面相关 BM25=0.31\"\n    ]\n  },\n  {\n    \"id\": \"yutian\",\n    \"title\": \"下雨天在衢州玩什么\",\n    \"type\": \"FAQ\",\n    \"subtype\": \"行程\",\n    \"area\": \"衢州\",\n    \"tags\": [\n      \"行程\",\n      \"室内\"\n    ],\n    \"price\": \"\",\n    \"hours\": \"\",\n    \"images\": [],\n    \"media\": [],\n    \"summary\": \"雨天别爬江郎山，走博物馆、孔庙、龙游石窟等室内线，傍晚看水亭门。\",\n    \"verified\": \"路线建议，非官方固定线路\",\n    \"body\": \"## 一句话\\n雨天别爬江郎山，走博物馆、孔庙、龙游石窟等室内线，傍晚看水亭门。\\n\\n## 事实\\n- 下雨天不建议爬江郎山、天脊龙门一类户外爬山线路，路滑。\\n- 可以改走孔氏南宗家庙、衢州博物馆、龙游石窟、根宫佛国等室内或洞内景点。\\n- 傍晚雨小的话，水亭门街区有骑楼和店铺，可以吃饭逛街。\\n- 具体开放时间以各景区官方公告为准。\\n\\n## 适合场景\\n- 雨天行程临时调整、带老人小孩不想淋雨。\",\n    \"retrieval_score\": 0.261,\n    \"retrieval_reasons\": [\n      \"概念命中：美食\",\n      \"词面依据：吃、吃饭\",\n      \"正文词面相关 BM25=0.25\"\n    ]\n  }\n]\n\n请按系统要求输出 JSON。",
+    "elapsed_ms": 4698,
+    "http_status": 200,
+    "usage": {
+      "prompt_tokens": 3465,
+      "completion_tokens": 761,
+      "total_tokens": 4226,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 3465
+    }
+  },
+  "rendered": "【回答】\n想找有情调吃饭的地方，资料库里最对得上的是信安湖边的「河边小灶」——窗边位一开灯就能看到湖，小情侣约会、两个人安静吃顿饭挺合适，招牌是小笼粿和豆腐丸，口味还能做不辣或微辣。\n\n![小笼粿](assets/dishes/xiaolongkui.png)\n![豆腐丸](assets/dishes/douding.png)\n\n它家小桌可以电话预留，但得看店家当天怎么答复；人均和营业时间资料里没写死，以店家当天公告为准。另外烂柯山脚的「烂柯山下小院」晚上院子里能看星星、环境安静，不过那是民宿，不是吃饭的地儿，适合住一晚。\n\n【原文事实】（来自知识库明确写出的内容）\n- 河边小灶位于柯城区信安湖畔，有窗边位，晚上开灯后能看到信安湖。（来源：hebian）\n- 河边小灶招牌是小笼粿（皮薄馅足，一笼六个）和豆腐丸（一勺鲜汤）。（来源：hebian）\n- 河边小灶小桌可以电话预留，以店家当天答复为准；口味可做不辣或微辣。（来源：hebian）\n- 烂柯山下小院是烂柯山景区旁的民宿，院子晚上能看到星星，环境安静。（来源：minsu）\n\n【合理推断】（不是原文事实，但能由标签/正文推出来）\n- 河边小灶适合小情侣约会、两个人安静吃饭，且不心疼钱包。（依据：hebian 的标签「有情调」「适合约会」「性价比高」及正文「适合场景」）\n- 烂柯山下小院更适合住宿而非吃饭。（依据：minsu 的类型为「商家/民宿」，标签含「住宿」）\n\n【资料里没写的】\n- 明确价格、明确营业时间；没有就不编，以官方/店家当天公告为准。\n\n【推荐卡片】\n- 河边小灶（样板）（商家），柯城区·信安湖畔；图片 2 张、素材 2 图+1 视频\n\n【本次用到的条目】\n- 河边小灶（样板）、烂柯山下小院\n\n【模式】真实模型调用：deepseek / deepseek-flash\n【HTTP】200 / 4698 ms\n"
+}

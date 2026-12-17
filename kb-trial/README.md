@@ -20,7 +20,7 @@ python3 -I ask.py "衢州哪家吃饭有情调"
 # 2）加一条新知识：生成带完整 frontmatter 的 Markdown，再用编辑器填内容
 python3 -I new_entry.py --id laowang --type 商家 --title "老王烤饼" --area "柯城区·水亭门"
 
-# 3）切换模型：只改 config.json 里的 provider 一处
+# 3）切换模型：平台、地址、模型名都在 providers.toml 里
 python3 -I switch_model.py deepseek
 ```
 
@@ -28,40 +28,68 @@ python3 -I switch_model.py deepseek
 
 ```bash
 python3 -I switch_model.py --show
+python3 -I switch_model.py --list
 ```
 
-### DeepSeek / Ollama / 网关怎么配
+### 多平台：只改 baseURL + 模型，业务代码不动
 
-| provider | 用途 | 需要的环境变量 / 前提 |
-|---|---|---|
-| `offline` | 不联网，检索 + 模板拼回答，先验证知识库 | 无 |
-| `deepseek` | DeepSeek 官方 HTTP 接口 | `export DEEPSEEK_API_KEY=sk-...` |
-| `ollama` | 本机小模型 | 先 `ollama serve`，并 `ollama pull qwen2.5:7b` |
-| `gateway` | 项目环境里的 Anthropic 兼容网关（本次真实样例用的就是它） | `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`，可选 `ANTHROPIC_MODEL` |
+`providers.toml` 是唯一的平台配置源；`local.json`（已 gitignore）只存本机选择和临时覆盖。
+所有平台共用同一套 `prompts/guide_answer.md` 人设、知识库检索、三段式输出和推荐卡片 schema。
 
-DeepSeek 默认配置在 `config.json`：
+| provider | 用途 | 地址 / 模型 | 需要的环境变量 |
+|---|---|---|---|
+| `offline` | 不联网，检索 + 模板拼回答 | 无 | 无 |
+| `deepseek` | DeepSeek 官方（已实测） | `https://api.deepseek.com` / `deepseek-chat` | `DEEPSEEK_API_KEY` |
+| `openai` | OpenAI 官方 | `https://api.openai.com/v1` / `gpt-4o-mini` | `OPENAI_API_KEY` |
+| `ollama` | 本机模型 | `http://127.0.0.1:11434/v1` / `qwen2.5:7b` | 无 |
+| `custom` | 任意 OpenAI 兼容平台 / 中转 / 自建网关（已用本地转换代理实测） | 自己填 | 按需 `CUSTOM_API_KEY` |
+| `gateway` | 项目环境里的 Anthropic 兼容网关（旧） | `ANTHROPIC_BASE_URL` | `ANTHROPIC_API_KEY` |
 
-```json
-{
-  "provider": "deepseek",
-  "deepseek": {
-    "base_url": "https://api.deepseek.com",
-    "model": "deepseek-chat",
-    "api_key_env": "DEEPSEEK_API_KEY"
-  }
-}
-```
-
-**本机当前没有可用的 `DEEPSEEK_API_KEY`，也没有 Ollama**，所以：
-- 评测和召回是**真实运行**的离线检索结果；
-- `samples/model-*.md` 是**真实模型调用**，走的是环境里的网关（`gateway / deepseek-v4.1-flash`）；
-- `samples/offline-*.md` 是**离线模板拼接**，文件里明确写了「非模型」。
-
-临时换一次模型、不改配置：
+**换平台示例（不碰代码）：**
 
 ```bash
-python3 -I ask.py "带娃去哪玩" --provider gateway
+# 看有哪些平台，* 是当前
+python3 -I switch_model.py --list
+
+# 切到 DeepSeek 官方（key 只从环境变量读，不写进任何文件）
+export DEEPSEEK_API_KEY=sk-你的key
+python3 -I switch_model.py --provider deepseek
+python3 -I ask.py "衢州哪家吃饭有情调"
+
+# 任意 OpenAI 兼容平台：临时填 baseURL + 模型名
+python3 -I switch_model.py --provider custom \
+  --set-base-url http://127.0.0.1:18080/v1 \
+  --set-model 你的模型名
+
+# 清除这台机器的临时覆盖
+python3 -I switch_model.py --clear-overrides --provider custom
 ```
+
+首次不带参数运行 `switch_model.py` 会进入交互式引导，按提示选平台、填 baseURL 和模型名即可。
+
+**Key 安全**：仓库里不存任何 key。只从 `api_key_env` 指定的环境变量读取；
+也可以自己放 `kb-trial/.env`，但 `.env` / `.env.*` / `local.json` 都已写进 `.gitignore`，
+报告和命令里一律打码。
+
+**实测状态（2026-12-17）**：
+- DeepSeek 官方：真实 200，`deepseek-flash`，耗时 0.7s / 2.8~4.7s（短探针 / 完整问答），见 `evidence/a-deepseek-*`；
+- 第二个 OpenAI 兼容端点：环境里没有 Ollama，Studio 网关的 OpenAI 路径返回 401，
+  因此用 `/tmp` 下的本地 OpenAI→Anthropic 转换代理（上游是真实网关模型）验证，`ask.py` 零改动跑通 200 / 11.6s，
+  见 `evidence/b-compat-matrix.txt`；这是本地兼容性代理，不是 Ollama、也不是公网中转；
+- 输出 schema：`validate_output.py` 对上面两份真实输出都通过（含图片/视频路径存在性检查）。
+
+### 输出格式校验
+
+```bash
+# 校验一次真实问答（ask.py --json 的输出）
+python3 -I ask.py "带娃去哪玩" --provider deepseek --json > /tmp/ask.json
+python3 -I validate_output.py /tmp/ask.json --check-paths
+```
+
+校验内容：`answer`、`facts/inferences/missing/used_entries`、`confidence`，
+以及可选 `cards` 的 id/title/type/area/summary/price/hours、`images` 数组、
+`media` 的 image/video 类型、视频必须有 poster、路径必须真实存在。
+失败会打印 `[FAIL] 字段/原因` 并以非 0 退出。
 
 ---
 
@@ -70,11 +98,13 @@ python3 -I ask.py "带娃去哪玩" --provider gateway
 ```
 kb-trial/
 ├── README.md                  # 本文件
-├── config.json                # 唯一模型开关：provider + 各 provider 参数
+├── providers.toml             # 唯一模型配置：各平台 base_url / model / key 环境变量
+├── local.json                 # 本机当前平台和临时覆盖（gitignore，不提交）
 ├── kb.py                      # 解析 vault、软匹配检索、离线兜底回答
-├── ai.py                      # 组装 prompt、调用 DeepSeek/Ollama/网关、解析 JSON
+├── ai.py                      # 组装 prompt、OpenAI/Anthropic 兼容调用、解析 JSON
 ├── ask.py                     # 命令行入口：提问、打印候选和回答、存档
-├── switch_model.py            # 一条命令切 provider
+├── switch_model.py            # 切平台 / 列平台 / 临时改 baseURL 和模型
+├── validate_output.py         # 校验模型输出 JSON schema 和图片/视频路径
 ├── new_entry.py               # 一条命令生成新条目模板
 ├── eval.py                    # 真实评测：软匹配 vs 纯关键词
 ├── prompts/guide_answer.md    # 系统提示词（防编造规则 + JSON 输出格式）
@@ -90,7 +120,8 @@ kb-trial/
 │   ├── results.json           # 真实评测原始结果
 │   └── results.md             # 真实评测对比表
 ├── samples/                   # 端到端回答样例（真实模型 / 离线分开放）
-└── tests/test_retrieval.py    # 标准库 unittest，自检数据与召回
+├── evidence/                  # 实测证据：DeepSeek 探针、完整问答、兼容矩阵、测试日志
+└── tests/test_retrieval.py    # 标准库 unittest，自检数据、召回、平台配置、输出校验
 ```
 
 知识库共 **46 条**（≥30）：商家 8、景点 16、传说 7、FAQ 15。
@@ -184,9 +215,10 @@ python3 -I eval.py
 |---|---|---|
 | `ModuleNotFoundError` / 读不到条目 | 不在 `kb-trial/` 下执行 | `cd kb-trial` 再跑；统一用 `python3 -I` |
 | DeepSeek 报 401 | 没设 `DEEPSEEK_API_KEY` 或 key 错 | `export DEEPSEEK_API_KEY=sk-...`，再 `--provider deepseek` |
-| DeepSeek 超时 | 网络/接口慢 | 调大 `config.json` 的 `timeout_sec`，或临时 `--provider offline` |
+| DeepSeek 超时 | 网络/接口慢 | 调大 `providers.toml` 里该平台的 `timeout_sec`，或临时 `--provider offline` |
 | Ollama 连接失败 | 没启动或没 pull 模型 | `ollama serve`；`ollama pull qwen2.5:7b` |
-| 网关报「没有 text block」 | 网关偶发返回空内容 | 重跑一次；仍失败就 `--provider offline` 留证据，不要冒充模型输出 |
+| 网关报「没有 text block」/ JSON 截断 | 推理模型把 `max_tokens` 用在了 thinking，正文为空或被截断 | 调大该平台 `max_tokens`，或换非推理模型；仍失败就 `--provider offline` 留证据，不要冒充模型输出 |
+| `validate_output.py` 报缺 poster / 路径不存在 | 视频没封面，或图片/视频路径写错 | 按提示补 `poster`，路径只写仓库里真实存在的相对路径 |
 | 回答里没有价格/时间 | 条目本来就没核实 | 这是正确行为；补 `price` / `hours` 后再试 |
 | 新条目搜不到 | frontmatter 少 `id/title`，或文件放在 `_templates` | 用 `new_entry.py` 生成；确认在 `shops/attractions/legends/faq` 下 |
 | 图片不显示 | `images` 路径写错 | 只写仓库真实路径，如 `assets/dishes/shiliu.png` |

@@ -1,0 +1,55 @@
+=== REQUEST ===
+POST https://api.deepseek.com/v1/chat/completions
+Content-Type: application/json
+Authorization: Bearer sk-621…（已打码）
+Body:
+{
+  "model": "deepseek-chat",
+  "messages": [
+    {
+      "role": "system",
+      "content": "只回复两个字：收到"
+    },
+    {
+      "role": "user",
+      "content": "连通性测试"
+    }
+  ],
+  "max_tokens": 10,
+  "temperature": 0.0
+}
+
+=== RESPONSE ===
+HTTP 200  elapsed=716ms
+{
+  "id": "1037e0c7-6351-490c-ba7b-d67c7ba55d9f",
+  "object": "chat.completion",
+  "created": 1797492617,
+  "model": "deepseek-flash",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "收到"
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 13,
+    "completion_tokens": 1,
+    "total_tokens": 14,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "prompt_cache_hit_tokens": 0,
+    "prompt_cache_miss_tokens": 13
+  },
+  "system_fingerprint": "73542ed2c8053d571c85d712aa4ac397"
+}
+
+=== SAMPLE ===
+model=deepseek-flash content='收到'
+usage={'prompt_tokens': 13, 'completion_tokens': 1, 'total_tokens': 14, 'prompt_tokens_details': {'cached_tokens': 0}, 'prompt_cache_hit_tokens': 0, 'prompt_cache_miss_tokens': 13}

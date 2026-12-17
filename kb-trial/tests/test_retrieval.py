@@ -20,8 +20,10 @@ REPO = ROOT.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import ai  # noqa: E402
 import eval as evaluator  # noqa: E402
 import kb  # noqa: E402
+import validate_output  # noqa: E402
 
 REQUIRED_FIELDS = [
     "id", "title", "aliases", "tags", "area", "type",
@@ -130,6 +132,137 @@ class SoftMatchTest(unittest.TestCase):
         self.assertIn("明确价格", result["missing"])
         self.assertFalse(re.search(r"\d+\s*元", result["answer"]), result["answer"])
         self.assertTrue(("没有" in result["answer"]) or ("没写" in result["answer"]))
+
+
+class ProviderConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {
+            "providers": {
+                "offline": {"name": "offline", "api_style": "offline"},
+                "p": {
+                    "name": "测试平台",
+                    "base_url": "https://example.com",
+                    "base_url_env": "TEST_BASE",
+                    "model": "m1",
+                    "api_key_env": "TEST_KEY",
+                    "api_style": "openai",
+                },
+                "noauth": {
+                    "name": "无鉴权",
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "model": "local",
+                    "api_key_env": "",
+                    "api_style": "openai",
+                },
+            },
+            "local": {"provider": "p", "overrides": {}},
+        }
+
+    def test_registry_has_expected_platforms(self):
+        cfg = ai.load_config()
+        for name in ("offline", "deepseek", "openai", "ollama", "custom", "gateway"):
+            self.assertIn(name, cfg["providers"])
+
+    def test_env_key_and_url_building(self):
+        p = ai.resolve_provider("p", self.cfg, env={"TEST_KEY": "secret"})
+        self.assertEqual(p["api_key"], "secret")
+        self.assertEqual(ai._openai_url("https://api.deepseek.com"), "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(ai._openai_url("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1/chat/completions")
+
+    def test_missing_key_is_reported_without_value(self):
+        with self.assertRaises(ai.ProviderError) as ctx:
+            ai.resolve_provider("p", self.cfg, env={})
+        self.assertIn("TEST_KEY", str(ctx.exception))
+        self.assertNotIn("secret", str(ctx.exception))
+
+    def test_local_override_and_env_precedence(self):
+        cfg = dict(self.cfg)
+        cfg["local"] = {
+            "provider": "p",
+            "overrides": {"p": {"base_url": "https://override.example/v1", "model": "m2"}},
+        }
+        p = ai.resolve_provider("p", cfg, env={"TEST_KEY": "k"})
+        self.assertEqual(p["base_url"], "https://override.example/v1")
+        self.assertEqual(p["model"], "m2")
+        p2 = ai.resolve_provider(
+            "p", cfg, env={"TEST_KEY": "k", "TEST_BASE": "https://env.example/v1"}
+        )
+        # 环境变量优先级最高，能临时顶掉 local.json 覆盖，不动任何文件
+        self.assertEqual(p2["base_url"], "https://env.example/v1")
+
+    def test_noauth_platform_allows_empty_key(self):
+        p = ai.resolve_provider("noauth", self.cfg, env={})
+        self.assertEqual(p["api_key"], "")
+
+    def test_unknown_provider_lists_choices(self):
+        with self.assertRaises(ai.ProviderError) as ctx:
+            ai.resolve_provider("nope", self.cfg, env={})
+        self.assertIn("可选", str(ctx.exception))
+
+
+class ValidateOutputTest(unittest.TestCase):
+    def _card(self, **overrides):
+        card = {
+            "id": "qingwei",
+            "title": "清味私房菜",
+            "type": "商家",
+            "area": "柯城区",
+            "summary": "衢州菜",
+            "price": "",
+            "hours": "",
+            "images": ["assets/dishes/santouyizhang.png"],
+            "media": [
+                {"type": "image", "path": "assets/dishes/santouyizhang.png",
+                 "poster": "", "caption": "三头一掌", "role": "菜品"},
+                {"type": "video", "path": "assets/media/demo-qingwei.mp4",
+                 "poster": "assets/dishes/santouyizhang.png", "caption": "占位", "role": "宣传片"},
+            ],
+        }
+        card.update(overrides)
+        return card
+
+    def _payload(self, **overrides):
+        data = {
+            "answer": "推荐清味私房菜。",
+            "facts": [{"claim": "招牌三头一掌", "source": "qingwei"}],
+            "inferences": [{"claim": "适合小聚", "basis": "标签适合约会"}],
+            "missing": ["明确价格"],
+            "used_entries": ["qingwei"],
+            "confidence": "medium",
+            "cards": [self._card()],
+        }
+        data.update(overrides)
+        return data
+
+    def test_valid_payload_passes(self):
+        errors, _ = validate_output.validate_payload(self._payload(), check_paths=True)
+        self.assertEqual(errors, [])
+
+    def test_video_without_poster_fails(self):
+        data = self._payload()
+        data["cards"][0]["media"][1].pop("poster")
+        errors, _ = validate_output.validate_payload(data)
+        self.assertTrue(any("poster" in e for e in errors), errors)
+
+    def test_missing_sections_fail(self):
+        data = self._payload()
+        data.pop("facts")
+        data.pop("cards")
+        errors, _ = validate_output.validate_payload(data)
+        self.assertTrue(any(e.startswith("facts") for e in errors), errors)
+
+    def test_bad_image_path_detected(self):
+        data = self._payload()
+        data["cards"][0]["images"] = ["assets/dishes/not-exist.png"]
+        errors, _ = validate_output.validate_payload(data, check_paths=True)
+        self.assertTrue(any("不存在" in e for e in errors), errors)
+
+    def test_extracts_raw_from_ask_output(self):
+        raw = json.dumps(self._payload(), ensure_ascii=False)
+        errors, _ = validate_output.validate_payload(
+            validate_output.extract_payload({"result": {"raw": raw}})
+        )
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
