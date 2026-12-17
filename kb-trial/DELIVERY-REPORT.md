@@ -292,7 +292,8 @@ media 路径真实存在、视频带 poster、非法 media 被丢弃；
 - G 契约修复：`a9d6680`（`/media/*file` 纳入 `docs/api-contract.md`，契约计数 70/84；Linux + 两个 Windows 工作流均绿）
 - CI 取证配置：`dd12175`（`recommend_chain` 加 `--nocapture`；Build Linux run `49995242900` 全绿）
 - 报告补填提交：`9b7cd1f`（补提交号与 CI 取证）、`db82946`（磁盘实测值）
-- 追加 A/B 代码、证据与文档：本条（HEAD；`providers.toml`、统一兼容层、`validate_output.py`、DeepSeek 实测与兼容矩阵）
+- 追加 A/B 代码、证据与文档：`6e0e1a4`（`providers.toml`、统一兼容层、`validate_output.py`、DeepSeek 实测与兼容矩阵）
+- 追加 B CLI 实测证据：`137461a`（首次交互引导、`--list`、旧简写、非法地址/未知平台）
 - 远端：`origin/main`（`https://github.com/monikalnbo/quzhou-daoyou.git`）
 
 ## 未完成 / 受限项（如实列出）
