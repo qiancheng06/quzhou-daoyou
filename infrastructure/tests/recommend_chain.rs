@@ -9,6 +9,7 @@
 //! 5. GET /shops/recommend?q=... 端点与 GET /dishes/<file> 静态图。
 #![cfg(feature = "http-server")]
 
+use std::io::Read as _;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -57,6 +58,7 @@ fn shop(id: &str, name: &str, tags: &[&str], sponsored: bool) -> sanguai_domain:
             image: "santouyizhang.png".into(),
             note: "越辣越香".into(),
         }],
+        media: Vec::new(),
         address: Some("水亭街".into()),
         hours: Some("16:00-24:00".into()),
         sponsored,
@@ -175,6 +177,11 @@ fn recommend_chain_integration() {
     assert_eq!(first["name"], "烂柯山下小院", "推广店应排第一（排序加权）");
     assert_eq!(first["sponsored"], true);
     assert!(first["signature"][0]["image"] == "santouyizhang.png", "招牌菜要带图：{first:#?}");
+    // 旧店铺没配 media：字段存在但为空数组，signature 等旧字段照旧。
+    assert!(
+        cards.iter().any(|c| c["media"].as_array().map(|a| a.is_empty()).unwrap_or(false)),
+        "没有 media 的旧店铺应输出空数组：{cards:#?}"
+    );
     assert_eq!(gw.calls.load(Ordering::SeqCst), 0, "推荐链路不应调模型");
 
     // 2) 「性价比」→ 出性价比的店（测试建的 c + kb.json 种子里的 qingwei 推广店）。
@@ -189,6 +196,19 @@ fn recommend_chain_integration() {
     // 推广店 qingwei 排第一。
     assert_eq!(cards[0]["name"], "马站底辣味馆（样板）");
     assert_eq!(cards[0]["sponsored"], true);
+    // 多图 / 视频：媒体数组按「菜品 → 宣传片」输出，路径可直接请求，视频带封面。
+    let media = cards[0]["media"].as_array().cloned().unwrap_or_default();
+    assert_eq!(media.len(), 3, "qingwei 应有 2 图 + 1 视频：{media:#?}");
+    assert_eq!(media[0]["type"], "image");
+    assert_eq!(media[0]["role"], "菜品");
+    assert_eq!(media[0]["path"], "/api/media/assets/dishes/santouyizhang.png");
+    assert!(media[0]["caption"].as_str().unwrap_or("").contains("三头一掌"));
+    assert_eq!(media[2]["type"], "video");
+    assert_eq!(media[2]["path"], "/api/media/assets/media/demo-qingwei.mp4");
+    assert_eq!(
+        media[2]["poster"], "/api/media/assets/dishes/santouyizhang.png",
+        "视频必须带封面，避免客户端黑块"
+    );
 
     // 3) 事实型问题 → 原知识库链路不受影响（种子知识库命中江郎山门票）。
     let d = ask(&base, "江郎山门票多少钱");
@@ -235,5 +255,54 @@ fn recommend_chain_integration() {
         Err(e) => panic!("白名单外请求异常：{e}"),
     }
 
-    println!("==== 推荐链路验收通过：卡片×2 / 推广标注 / 未命中兜底 / 静态图 / 端点 ====");
+    // 7) 多图 / 视频静态服务：图片 200、视频 Range 206、白名单外 404。
+    let img = ureq::get(&format!("{base}/api/media/assets/dishes/santouyizhang.png"))
+        .set("X-App-Token", APP_TOKEN)
+        .timeout(Duration::from_secs(10))
+        .call()
+        .expect("取宣传图失败");
+    assert_eq!(img.status(), 200);
+    assert_eq!(img.header("Content-Type").unwrap_or_default(), "image/png");
+    println!("==== EVIDENCE GET /api/media/assets/dishes/santouyizhang.png -> 200 image/png");
+
+    let video = ureq::get(&format!("{base}/api/media/assets/media/demo-qingwei.mp4"))
+        .set("X-App-Token", APP_TOKEN)
+        .set("Range", "bytes=0-99")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .expect("视频 Range 请求失败");
+    assert_eq!(video.status(), 206, "视频 Range 必须 206");
+    assert_eq!(video.header("Content-Type").unwrap_or_default(), "video/mp4");
+    assert_eq!(video.header("Accept-Ranges").unwrap_or_default(), "bytes");
+    let cr = video.header("Content-Range").unwrap_or_default().to_string();
+    assert!(cr.starts_with("bytes 0-99/"), "Content-Range 不对：{cr}");
+    assert_eq!(video.header("Content-Length").unwrap_or_default(), "100");
+    let mut body = Vec::new();
+    video.into_reader().read_to_end(&mut body).unwrap();
+    assert_eq!(body.len(), 100, "Range 响应体应正好 100 字节");
+    println!("==== EVIDENCE GET ...demo-qingwei.mp4 Range: bytes=0-99 -> 206 video/mp4 Content-Range: {cr}");
+
+    let bad = ureq::get(&format!("{base}/api/media/assets/media/secret.mp4"))
+        .set("X-App-Token", APP_TOKEN)
+        .timeout(Duration::from_secs(10))
+        .call();
+    match bad {
+        Ok(r) => panic!("白名单外的视频不应 200：{}", r.status()),
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 404, "白名单外必须 404"),
+        Err(e) => panic!("白名单外请求异常：{e}"),
+    }
+    // 416：起点越界，明确拒绝而不是把整段视频当部分内容返回。
+    let bad_range = ureq::get(&format!("{base}/api/media/assets/media/demo-qingwei.mp4"))
+        .set("X-App-Token", APP_TOKEN)
+        .set("Range", "bytes=99999999-")
+        .timeout(Duration::from_secs(10))
+        .call();
+    match bad_range {
+        Ok(r) => panic!("越界 Range 不应 200/206：{}", r.status()),
+        Err(ureq::Error::Status(code, _)) => assert_eq!(code, 416, "越界 Range 应 416"),
+        Err(e) => panic!("越界 Range 请求异常：{e}"),
+    }
+    println!("==== EVIDENCE 白名单外 404 / 越界 Range 416 均通过 ====");
+
+    println!("==== 推荐链路验收通过：卡片×2 / 推广标注 / 未命中兜底 / 静态图 / 多图视频 Range / 端点 ====");
 }

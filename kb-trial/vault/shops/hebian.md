@@ -9,6 +9,7 @@ subtype: "小馆（样板演示，非真实商家）"
 price: "样板演示未提供人均；以店家当日菜单为准"
 hours: "11:00-21:00（样板演示，以实际为准）"
 images: ["assets/dishes/xiaolongkui.png", "assets/dishes/douding.png"]
+media: [{"type":"image","path":"assets/dishes/xiaolongkui.png","caption":"小笼粿，皮薄馅足","role":"菜品"},{"type":"image","path":"assets/dishes/douding.png","caption":"豆腐丸，一勺鲜汤","role":"菜品"},{"type":"video","path":"assets/media/demo-hebian.mp4","poster":"assets/dishes/xiaolongkui.png","caption":"样板宣传片：小笼粿与豆腐丸轮播（生成占位，非实拍）","role":"宣传片"}]
 related: ["xinanhu", "minsu", "qingwei"]
 verified: "样板演示数据（非真实商家）"
 source: "v0.8.0 assets/kb.json（样板店铺批次）"

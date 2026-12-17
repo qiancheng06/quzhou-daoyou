@@ -280,10 +280,13 @@ class Entry:
     summary: str
     body: str
     path: Path
+    # 多图 / 视频宣传素材：每项 {type,path,poster?,caption?,role?}，没有就是 []。
+    media: List[Dict[str, str]] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def blob(self) -> str:
+        captions = " ".join(str(m.get("caption", "")) for m in self.media)
         return " ".join(
             [
                 self.title,
@@ -294,9 +297,24 @@ class Entry:
                 self.price,
                 self.hours,
                 self.summary,
+                captions,
                 self.body,
             ]
         )
+
+
+# 媒体角色排序：门头 → 环境 → 菜品 → 宣传片 → 其他；同角色图片在视频前。
+MEDIA_ROLE_ORDER = {"门头": 0, "环境": 1, "菜品": 2, "宣传片": 3}
+
+
+def sort_media(media: Sequence[Dict[str, str]]) -> List[Dict[str, str]]:
+    """按角色稳定排序（不修改原列表）。"""
+    def key(m: Dict[str, str]):
+        role = MEDIA_ROLE_ORDER.get(str(m.get("role", "")), 4)
+        kind = 1 if str(m.get("type", "")) == "video" else 0
+        return (role, kind)
+
+    return sorted([dict(m) for m in media if str(m.get("path", "")).strip()], key=key)
 
 
 def _parse_list(val: str) -> List[str]:
@@ -315,6 +333,42 @@ def _parse_list(val: str) -> List[str]:
     return [val.strip().strip("'\"")]
 
 
+def _parse_media(val: str) -> List[Dict[str, str]]:
+    """解析 media 行：只接受 JSON 数组（元素是对象），格式不对就当没有。
+
+    示例：
+        media: [{"type":"image","path":"assets/dishes/youzha.png","role":"菜品"}]
+    视频必须带 poster；不合法项直接丢弃，绝不把不存在的路径带进数据。
+    """
+    val = val.strip()
+    if not val.startswith("["):
+        return []
+    try:
+        data = json.loads(val)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    out: List[Dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type", "")).strip().lower()
+        path = str(item.get("path", "")).strip()
+        if kind not in ("image", "video") or not path:
+            continue
+        row: Dict[str, str] = {"type": kind, "path": path}
+        for key in ("poster", "caption", "role"):
+            value = str(item.get(key, "")).strip()
+            if value:
+                row[key] = value
+        if kind == "video" and not row.get("poster"):
+            # 视频没封面会在客户端显示黑块，宁可不收。
+            continue
+        out.append(row)
+    return out
+
+
 def _parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     if not text.startswith("---"):
         return {}, text
@@ -330,7 +384,9 @@ def _parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
         key, _, val = line.partition(":")
         key = key.strip()
         val = val.strip()
-        if val.startswith("["):
+        if key == "media":
+            data[key] = _parse_media(val)
+        elif val.startswith("["):
             data[key] = _parse_list(val)
         elif val.lower() in ("true", "false"):
             data[key] = val.lower() == "true"
@@ -371,6 +427,7 @@ def load_vault(vault_dir: Optional[Path] = None) -> List[Entry]:
                 summary=str(fm.get("summary", "")).strip(),
                 body=body.strip(),
                 path=md,
+                media=sort_media(fm.get("media", [])),
                 extra=fm,
             )
         )
@@ -729,6 +786,13 @@ def offline_answer(query: str, candidates: Sequence[Candidate]) -> Dict[str, Any
             missing.append("明确营业/开放时间")
         if e.images:
             facts.append({"claim": "有图片：" + "、".join(e.images), "source": e.eid})
+        if e.media:
+            facts.append({
+                "claim": "有宣传素材：" + "、".join(
+                    f"{m.get('role') or m.get('type')}（{m['path']}）" for m in e.media
+                ),
+                "source": e.eid,
+            })
 
         # 推断：只从标签/正文已有信息往前推一步
         if "适合约会" in e.tags or "有情调" in e.tags:
@@ -742,9 +806,19 @@ def offline_answer(query: str, candidates: Sequence[Candidate]) -> Dict[str, Any
                 "basis": f"{e.eid} 的标签「适合带娃」",
             })
 
-    if picked and picked[0].entry.images:
-        img = picked[0].entry.images[0]
-        parts.append(f"\n\n![{picked[0].entry.title}]({img})\n\n")
+    if picked:
+        top_entry = picked[0].entry
+        media_images = [m["path"] for m in top_entry.media if m.get("type") == "image"]
+        if media_images:
+            parts.append(f"\n\n![{top_entry.title}]({media_images[0]})\n\n")
+        elif top_entry.images:
+            parts.append(f"\n\n![{top_entry.title}]({top_entry.images[0]})\n\n")
+        videos = [m for m in top_entry.media if m.get("type") == "video"]
+        if videos:
+            v = videos[0]
+            label = v.get("caption") or "宣传片"
+            # 视频不要伪装成图片；给可点击链接，封面图由客户端按 poster 渲染。
+            parts.append(f"\n\n[▶ {label}]({v['path']})\n\n")
 
     # 多条候选常推出同一句结论，去重后再展示，避免「带孩子去比较省心」重复三遍
     uniq_inferences: List[Dict[str, str]] = []

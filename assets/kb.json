@@ -115,6 +115,20 @@
           "note": "老手艺，芝麻烤香"
         }
       ],
+      "media": [
+        {
+          "type": "image",
+          "path": "assets/dishes/shiliu.png",
+          "caption": "常山胡柚礼盒，秋冬当季",
+          "role": "菜品"
+        },
+        {
+          "type": "image",
+          "path": "assets/dishes/xiangcha.png",
+          "caption": "邵永丰麻饼，老手艺烤香",
+          "role": "菜品"
+        }
+      ],
       "address": "水亭门历史街区（样板演示，非真实商家）",
       "hours": null,
       "sponsored": false
@@ -248,6 +262,27 @@
           "note": "现炸现吃，外脆里软"
         }
       ],
+      "media": [
+        {
+          "type": "image",
+          "path": "assets/dishes/santouyizhang.png",
+          "caption": "三头一掌，越辣越香",
+          "role": "菜品"
+        },
+        {
+          "type": "image",
+          "path": "assets/dishes/youzha.png",
+          "caption": "油炸馃，现炸现吃",
+          "role": "菜品"
+        },
+        {
+          "type": "video",
+          "path": "assets/media/demo-qingwei.mp4",
+          "poster": "assets/dishes/santouyizhang.png",
+          "caption": "样板宣传片：两道招牌菜轮播（生成占位，非实拍）",
+          "role": "宣传片"
+        }
+      ],
       "address": "马站底街（样板演示，非真实商家）",
       "hours": "16:00-24:00（样板演示，以实际为准）",
       "sponsored": true
@@ -283,6 +318,27 @@
           "name": "豆腐丸",
           "image": "douding.png",
           "note": "一勺鲜汤，落肚就暖"
+        }
+      ],
+      "media": [
+        {
+          "type": "image",
+          "path": "assets/dishes/xiaolongkui.png",
+          "caption": "小笼粿，皮薄馅足",
+          "role": "菜品"
+        },
+        {
+          "type": "image",
+          "path": "assets/dishes/douding.png",
+          "caption": "豆腐丸，一勺鲜汤",
+          "role": "菜品"
+        },
+        {
+          "type": "video",
+          "path": "assets/media/demo-hebian.mp4",
+          "poster": "assets/dishes/xiaolongkui.png",
+          "caption": "样板宣传片：小笼粿与豆腐丸轮播（生成占位，非实拍）",
+          "role": "宣传片"
         }
       ],
       "address": "信安湖畔（样板演示，非真实商家）",

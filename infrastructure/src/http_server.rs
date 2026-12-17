@@ -10,7 +10,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::{header, HeaderValue, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -140,11 +140,15 @@ async fn envelope(req: Request<axum::body::Body>, next: Next) -> Response {
     let mut req = req;
     // 招牌菜图是二进制静态资源，不套 JSON 信封（套了客户端就没法当图用），
     // 直接原样放行；request_id 日志照记。
-    if path.starts_with("/v1/dishes/") || path.starts_with("/api/dishes/") {
+    if path.starts_with("/v1/dishes/")
+        || path.starts_with("/api/dishes/")
+        || path.starts_with("/v1/media/")
+        || path.starts_with("/api/media/")
+    {
         let resp = next.run(req).await;
         crate::applog::info(
             "接口",
-            format!("{} {} -> {}（静态图，免信封）", method, path, resp.status()),
+            format!("{} {} -> {}（静态素材，免信封）", method, path, resp.status()),
         );
         return resp;
     }
@@ -1046,6 +1050,12 @@ async fn shops_recommend(
                 blurb: h.shop.blurb.clone(),
                 tags: h.shop.tags.clone(),
                 signature: h.shop.signature.clone(),
+                media: h
+                    .shop
+                    .sorted_media()
+                    .iter()
+                    .map(sanguai_domain::MediaItem::served_copy)
+                    .collect(),
                 address: h.shop.address.clone(),
                 hours: h.shop.hours.clone(),
                 sponsored: h.shop.sponsored,
@@ -1068,6 +1078,95 @@ async fn dish_image(Path(file): Path<String>) -> Response {
         }
     }
     (StatusCode::NOT_FOUND, "no such dish image").into_response()
+}
+
+/// 宣传素材静态表（多图 / 视频），白名单精确匹配，路径参数不做任何拼接。
+/// URL：`GET /api/media/assets/dishes/xxx.png`、`GET /api/media/assets/media/demo.mp4`。
+/// 视频按 HTTP Range 返回 206，浏览器才能拖动进度条；不在表里的路径一律 404。
+static MEDIA_FILES: &[(&str, &[u8], &str)] = &[
+    ("assets/dishes/santouyizhang.png", include_bytes!("../../assets/dishes/santouyizhang.png"), "image/png"),
+    ("assets/dishes/youzha.png", include_bytes!("../../assets/dishes/youzha.png"), "image/png"),
+    ("assets/dishes/xiaolongkui.png", include_bytes!("../../assets/dishes/xiaolongkui.png"), "image/png"),
+    ("assets/dishes/mifengguo.png", include_bytes!("../../assets/dishes/mifengguo.png"), "image/png"),
+    ("assets/dishes/shiliu.png", include_bytes!("../../assets/dishes/shiliu.png"), "image/png"),
+    ("assets/dishes/qingmingguo.png", include_bytes!("../../assets/dishes/qingmingguo.png"), "image/png"),
+    ("assets/dishes/douding.png", include_bytes!("../../assets/dishes/douding.png"), "image/png"),
+    ("assets/dishes/xiangcha.png", include_bytes!("../../assets/dishes/xiangcha.png"), "image/png"),
+    ("assets/media/demo-qingwei.mp4", include_bytes!("../../assets/media/demo-qingwei.mp4"), "video/mp4"),
+    ("assets/media/demo-hebian.mp4", include_bytes!("../../assets/media/demo-hebian.mp4"), "video/mp4"),
+];
+
+/// 解析单段 `Range: bytes=start-end`。
+/// 返回 `Ok(None)` 表示没带 Range；`Err(())` 表示语法非法 / 多段 / 越界，调用方回 416。
+fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    if total == 0 {
+        return Ok(None);
+    }
+    let spec = raw.strip_prefix("bytes=").ok_or(())?.trim();
+    if spec.contains(',') {
+        return Err(()); // 多段 Range 不支持，明确回 416，不猜。
+    }
+    let (a, b) = spec.split_once('-').ok_or(())?;
+    if a.is_empty() {
+        let n: u64 = b.trim().parse().map_err(|_| ())?;
+        if n == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(n);
+        return Ok(Some((start, total - 1)));
+    }
+    let start: u64 = a.trim().parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if b.trim().is_empty() {
+        total - 1
+    } else {
+        b.trim().parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
+/// GET /media/*file：多图 / 视频宣传素材。
+async fn media_file(Path(file): Path<String>, headers: HeaderMap) -> Response {
+    let Some((_, bytes, ctype)) = MEDIA_FILES.iter().find(|(path, _, _)| *path == file) else {
+        return (StatusCode::NOT_FOUND, "no such media asset").into_response();
+    };
+    let total = bytes.len() as u64;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| parse_byte_range(raw, total));
+    match range {
+        Some(Err(())) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        Some(Ok(Some((start, end)))) => Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, *ctype)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .header(header::CONTENT_LENGTH, (end - start + 1).to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(axum::body::Body::from(
+                bytes[start as usize..=end as usize].to_vec(),
+            ))
+            .unwrap(),
+        _ => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, *ctype)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, total.to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(axum::body::Body::from(*bytes))
+            .unwrap(),
+    }
 }
 
 async fn get_shop(
@@ -1780,6 +1879,9 @@ fn business_routes(state: ServerState) -> Router<ServerState> {
         //     图片嵌入二进制（include_bytes!），客户端直接 <base>/dishes/xxx.png 取图，
         //     不需要任何额外配置。白名单内嵌于 DISH_IMAGES，杜绝路径穿越。
         .route("/dishes/:file", get(dish_image))
+        // ---- 多图 / 视频宣传素材（G3）：GET /media/assets/... ----
+        //     白名单精确匹配，视频支持 Range（206），白名单外 404。
+        .route("/media/*file", get(media_file))
         .route("/shops/:id/qa", post(add_qa))
         .route("/shops/:id/qa/:idx", axum::routing::put(update_qa).delete(delete_qa))
         .route("/report/weekly", get(weekly))

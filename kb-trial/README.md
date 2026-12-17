@@ -95,6 +95,7 @@ kb-trial/
 
 知识库共 **46 条**（≥30）：商家 8、景点 16、传说 7、FAQ 15。
 图片只引用仓库里真实存在的 `assets/dishes/*.png`；没有图的条目 `images: []`，不编路径。
+商家宣传位可另填 `media`（多图 + 视频），路径同样必须是仓库里真实存在的文件；视频必须有 `poster` 封面。
 
 ---
 
@@ -114,6 +115,7 @@ subtype: "本地菜"
 price: ""
 hours: ""
 images: ["assets/dishes/xiaolongkui.png"]
+media: [{"type":"image","path":"assets/dishes/xiaolongkui.png","caption":"小笼粿","role":"菜品"},{"type":"video","path":"assets/media/demo-hebian.mp4","poster":"assets/dishes/xiaolongkui.png","caption":"样板宣传片（生成占位）","role":"宣传片"}]
 related: ["shuitingmen", "qingwei"]
 verified: "样板演示"
 source: "试用知识库样板"
@@ -127,6 +129,7 @@ summary: "信安湖边的小灶馆子，窗边位一开灯就有情调。"
 - `title` 是正式名；`aliases` 放游客口语说法；`tags` 放「适合约会 / 适合带娃 / 性价比高」这类软标签。
 - `price` / `hours` 没核实就留空，正文写「以官方公告为准」，AI 会被强制标注为「资料里没写」。
 - `images` 只填仓库里真实存在的相对路径；没有就 `[]`。
+- `media` 可选，多图 / 视频宣传位；每项字段 `type`（image/video）、`path`、`poster`（视频封面，视频必填）、`caption`、`role`（门头/环境/菜品/宣传片）。输出时按门头 → 环境 → 菜品 → 宣传片排序；视频不会被当成图片。
 - `related` 填其他条目的 `id`，方便互相跳转。
 - 新增条目后自测：
 

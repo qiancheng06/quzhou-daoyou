@@ -1,0 +1,15 @@
+== ffprobe demo-qingwei.mp4 ==
+codec_name=h264
+width=480
+height=320
+duration=4.000000
+duration=4.000000
+size=21265
+
+== ffprobe demo-hebian.mp4 ==
+codec_name=h264
+width=480
+height=320
+duration=4.000000
+duration=4.000000
+size=19205

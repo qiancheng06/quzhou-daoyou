@@ -101,6 +101,7 @@ def candidate_payload(c: Candidate, body_limit: int = 1400) -> Dict[str, Any]:
         "price": e.price,
         "hours": e.hours,
         "images": e.images,
+        "media": e.media,
         "summary": e.summary,
         "verified": e.verified,
         "body": body,

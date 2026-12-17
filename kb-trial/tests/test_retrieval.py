@@ -61,6 +61,30 @@ class VaultIntegrityTest(unittest.TestCase):
                 self.assertTrue(img.startswith("assets/"), f"{e.eid} 图片路径不规范：{img}")
                 self.assertTrue((REPO / img).is_file(), f"{e.eid} 图片不存在：{img}")
 
+    def test_media_paths_exist_and_video_has_poster(self):
+        with_media = 0
+        for e in self.entries:
+            self.assertEqual(e.media, kb.sort_media(e.media), f"{e.eid} media 未按角色排序")
+            for m in e.media:
+                with_media += 1
+                self.assertIn(m["type"], ("image", "video"), f"{e.eid} 媒体类型非法：{m}")
+                self.assertTrue(m["path"].startswith("assets/"), f"{e.eid} 媒体路径不规范：{m}")
+                self.assertTrue((REPO / m["path"]).is_file(), f"{e.eid} 媒体不存在：{m['path']}")
+                if m["type"] == "video":
+                    self.assertTrue(m.get("poster"), f"{e.eid} 视频缺封面：{m}")
+                    self.assertTrue((REPO / m["poster"]).is_file(), f"{e.eid} 封面不存在：{m['poster']}")
+        self.assertGreaterEqual(with_media, 2, "至少应有一条带多图/视频的条目")
+        self.assertTrue(any(not e.media for e in self.entries), "旧条目无 media 应保持为空")
+
+    def test_bad_media_is_dropped(self):
+        # 视频没封面 / 路径为空 / 类型非法：解析层直接丢弃，不把坏数据带进检索。
+        raw = ('[{"type":"video","path":"assets/media/x.mp4"},'
+               '{"type":"image","path":""},{"type":"audio","path":"assets/a.mp3"},'
+               '{"type":"image","path":"assets/dishes/shiliu.png","role":"菜品"}]')
+        rows = kb._parse_media(raw)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["path"], "assets/dishes/shiliu.png")
+
 
 class SoftMatchTest(unittest.TestCase):
     @classmethod

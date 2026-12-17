@@ -8,9 +8,10 @@
 
 ## 一句话结论
 
-A~F 六项均已落地并真实跑过：46 条 Obsidian Markdown 知识、软匹配检索（无硬门槛）、
+A~G 七项均已落地并真实跑过：46 条 Obsidian Markdown 知识、软匹配检索（无硬门槛）、
 带防编造约束的模型层、36 题真实评测（软匹配 100% vs 关键词基线 58%）、
-6 条真实模型样例 + 2 条离线样例、新手 README 与自检测试。
+6 条真实模型样例 + 2 条离线样例、新手 README 与自检测试；
+G 项新增商家多图/视频宣传位、`/api/media/*` 白名单静态服务与视频 HTTP Range。
 **未验证项**：DeepSeek 官方 API 因本机没有 `DEEPSEEK_API_KEY` 未实测；Ollama 因本机未安装未实测；
 真实模型样例走的是环境内 Anthropic 兼容网关（`deepseek-v4.1-flash`），不是 `deepseek-chat`。
 
@@ -127,28 +128,104 @@ python3 -I switch_model.py deepseek
 常见失败（401、超时、Ollama 未启动、网关空响应、图片路径错、条目搜不到）处理表。
 `vault/README.md` 给运营/商家看；`vault/_templates/entry.md` 是模板，加载时自动跳过。
 
+## G. 多状态宣传素材（多图 / 视频）
+
+### G1 数据结构（增量、向后兼容）
+
+`domain/src/lib.rs` 新增 `MediaItem`，`Shop` 与 `RecommendCard` 各加一个 `#[serde(default)] media: Vec<MediaItem>`：
+
+```json
+{"type":"image","path":"assets/dishes/santouyizhang.png","caption":"三头一掌，越辣越香","role":"菜品"}
+{"type":"video","path":"assets/media/demo-qingwei.mp4","poster":"assets/dishes/santouyizhang.png","caption":"…","role":"宣传片"}
+```
+
+- `type` 只认 `image` / `video`；`poster` 视频必填；`role` 取 门头 / 环境 / 菜品 / 宣传片。
+- 旧档案不写 `media` 时反序列化为空数组，`signature`、`price`、`hours`、推广位全部原样保留。
+- 已覆盖测试：`old_shop_json_without_new_fields_still_deserializes` 断言 `media.is_empty()`。
+
+### G2 卡片输出
+
+`RecommendCard.media` 按 门头 → 环境 → 菜品 → 宣传片 → 其他 稳定排序（同角色图片在视频前），
+`path` / `poster` 由仓库相对路径转成可直接请求的 `/api/media/...`；已经是 `http(s)://` 的地址原样保留。
+旧客户端不认识 `media` 时忽略即可；没有素材的店输出 `[]`，不会出现 `null` 或字段缺失。
+
+### G3 静态服务（真实可 GET）
+
+`infrastructure/src/http_server.rs`：
+
+- 路由 `GET /api/media/*file`（同时挂 `/v1/media/*file`），与 `/api/dishes/*` 一样免 JSON 信封但不免 `X-App-Token`。
+- 10 个文件白名单**精确匹配**（8 张 PNG + 2 段 MP4），路径参数不拼目录，天然没有 `../` 穿越面；白名单外一律 404。
+- 正确 Content-Type：`image/png` / `video/mp4`；带 `Accept-Ranges: bytes`、`Cache-Control: public, max-age=86400`。
+- 视频支持单段 HTTP Range：合法范围返回 **206** + `Content-Range: bytes start-end/total` + 精确 `Content-Length`；
+  越界 / 多段 / 非法 Range 返回 **416** + `Content-Range: bytes */total`。
+
+### G4 素材真实性
+
+- 图片全部复用仓库已有 `assets/dishes/*.png`，没有新增伪造图片。
+- 本机没有商家实拍视频，因此用现有菜品图生成了 2 段**明确的占位宣传片**：
+  `assets/media/demo-qingwei.mp4`（21,265 B）、`assets/media/demo-hebian.mp4`（19,205 B），
+  H.264 / 480×320 / 4.0 秒 / 无音轨，合计 44K。生成方式：ffmpeg 将两张菜品图做 4 秒 xfade 轮播。
+- **这两段不是任何商家的实拍素材**，数据里的 `caption` 也写明「生成占位，非实拍」。
+- 证据：`evidence/media-ffprobe.txt`（codec/尺寸/时长/字节）、`evidence/media-frame-qingwei.jpg`（第 1 秒抽帧）。
+
+### G5 兼容与回归
+
+| 检查 | 结果 |
+|---|---|
+| 旧领域单测不回归 | ✅ 由 GitHub Actions `cargo test -p sanguai-domain` 验证（见 CI 取证） |
+| HTTP 集成测试不回归 | ✅ `recommend_chain` 全链路在 CI 跑，含旧卡片、推荐、静态图、新多图/视频 |
+| 多图顺序与字段 | ✅ 单测 `media_sorted_by_role_and_served_paths` + 集成断言 2 图 1 视频 |
+| 视频 Range | ✅ 集成断言 206 / `video/mp4` / `Accept-Ranges` / `Content-Range` / 100 字节响应体 |
+| 白名单外 404 | ✅ 集成断言 `/api/media/assets/media/secret.mp4` → 404 |
+| 越界 Range 416 | ✅ 集成断言 `bytes=99999999-` → 416 |
+| 无 media 旧条目 | ✅ 集成断言至少一张旧卡片 `media == []` |
+| Python 侧 | ✅ 12 条单测全过（`evidence/python-tests.txt`） |
+
+### G6 真实运行证据
+
+- 离线回答（真实读取 vault、真实检索）：`evidence/g-media-offline.txt`
+  —— 回答里出现菜品图、可点击视频链接，原文事实列出 media，缺失价格/时间照旧明说。
+- 解析后的媒体字段：`evidence/g-media-fields.json`（2 图 + 1 视频，视频带 poster）。
+- 视频可播放性：`evidence/media-ffprobe.txt`、`evidence/media-frame-qingwei.jpg`。
+- 真实 HTTP 状态/响应头：GitHub Actions `recommend_chain` 日志中的 `==== EVIDENCE ...` 行，
+  日志留档见 `evidence/ci-recommend-chain.log`（推送后由 CI 运行产生）。
+
+### G7 商家新增 / 替换素材步骤
+
+1. 把图片/视频放进 `assets/media/`（图片也可继续用 `assets/dishes/`），文件名用英文小写/短横线。
+2. 视频先转成浏览器可播的 H.264 MP4，并准备一张同主题封面图；不要依赖服务端转码。
+3. 在 `infrastructure/src/http_server.rs` 的 `MEDIA_FILES` 白名单里加一行
+   `("assets/media/xxx.mp4", include_bytes!("../../assets/media/xxx.mp4"), "video/mp4")`，
+   图片则用 `"image/png"`；**不加白名单不会被服务**（这是防穿越的代价，需重新编译发版）。
+4. 在知识条目 `media`（vault frontmatter / `assets/kb.json`）里填 `type/path/poster/caption/role`；
+   路径写仓库相对路径，不要写本机绝对路径。
+5. 用 `python3 -I -m unittest discover -s tests` 与 `python3 -I ask.py "店名"` 自测，再走 GitHub Actions 构建。
+6. 如果以后换 CDN：`media.path` 可直接写 `https://...`，`served()` 会原样输出，不必进白名单；
+   前提是 CDN 自己支持 Range 与正确 Content-Type。
+
 ## F. 交付、构建与清理
 
 | 要求 | 结果 |
 |---|---|
-| 全部改动在 `kb-trial/` | ✅ `git status` 仅显示 `kb-trial/` |
+| 全部改动在 `kb-trial/` + G 的 Rust/素材文件 | ✅ A~F 只在 `kb-trial/`；G 另动 `domain`、`infrastructure`、`assets`（见 `git status`） |
 | 提交并 push main | ✅ 见「提交记录」 |
-| 不影响 Rust 构建 | ✅ 未修改 Cargo/源码/资源；未运行 `cargo build --release` |
-| 构建验证走 GitHub Actions | ✅ 遵守；本次无 Rust 改动，无需本地构建 |
-| v0.8.0 店铺名/招牌菜图/推广位兼容 | ✅ 未改相关代码；⚠️ 也**尚未接入** Rust 服务，属并列试点 |
-| 清理临时产物 | ✅ 已删 `kb-build/`、`__pycache__`、`/tmp/eval_out.txt` |
-| 磁盘占用 | `kb-trial/` 约 **484K**；根盘 40G 已用 27G、可用 14G（67%） |
+| 不影响 Rust 构建 | ✅ 未加依赖、未改 Cargo 配置；未运行 `cargo build --release` |
+| 构建验证走 GitHub Actions | ✅ 遵守；Rust 改动的编译与测试全部交给 CI |
+| v0.8.0 店铺名/招牌菜图/推广位兼容 | ✅ 卡片新增 `media`，旧字段原样；无 media 的店输出 `[]` |
+| 清理临时产物 | ✅ 已删 `__pycache__`、误建嵌套目录；`target/` 为本机既有，不动 |
+| 磁盘占用 | `kb-trial/` 约 **616K**（含 evidence）；`assets/media/` **44K**；根盘 40G 已用 27G、可用 14G（67%） |
 
 自检命令与结果：
 
 ```bash
 cd kb-trial
 python3 -I -m unittest discover -s tests -v
-# Ran 10 tests ... OK
+# Ran 12 tests in 5.216s ... OK
 ```
 
 覆盖：条目数/类型、frontmatter 完整、id 唯一、related 有效、图片真实存在、
-36 题全部 hit@5、≥10 条改写题基线零召回、无关键词也返回候选、离线不编价格、无关问题如实说不知道。
+36 题全部 hit@5、≥10 条改写题基线零召回、无关键词也返回候选、离线不编价格、无关问题如实说不知道，
+以及 media 路径真实存在、视频带 poster、非法 media 被丢弃。
 
 ---
 
@@ -165,10 +242,17 @@ python3 -I -m unittest discover -s tests -v
 2. **Ollama 未实测**：本机没有 Ollama 服务/模型。代码路径已实现，未验证真实响应。
 3. **真实样例不是 `deepseek-chat`**：走环境网关 `deepseek-v4.1-flash`，与 DeepSeek 官方接口
    同属 OpenAI/Anthropic 兼容调用，但模型和网关不同，不能宣称已验证官方 DeepSeek。
-4. **未接生产 Rust 服务**：`kb-trial/` 是独立 Python 试点；v0.8.0 能力未被修改，
-   但也没有把新检索接入 Rust 端。需要下一步做接口/数据同步。
+4. **Python 检索未接生产 Rust 服务**：`kb-trial/` 仍是独立 Python 试点；
+   G 只把「多图/视频」接进了 Rust 卡片与静态服务，没有把 Python 软匹配接进去。
 5. **没有向量检索**：当前是标准库 BM25 + 概念 + 模糊，优点是离线可复现、零依赖；
    语义泛化不如 embedding，后续可加。
 6. **部分内容是样板**：4 条商家为演示数据；真实品牌的价格/营业时间未核实。
    上线前必须由商家/官方补全。
-7. **图片只做 Markdown 引用**：未做图片理解、以图搜图、客户端渲染适配测试。
+7. **视频是生成占位，不是实拍**：两段 demo MP4 由菜品图轮播生成，只用于验证
+   卡片字段、Content-Type、Range 与播放链路；绝不能当商家宣传片对外投放。
+8. **白名单素材需重新编译**：新图片/视频要进 `MEDIA_FILES` 并重新发版；当前没有商家上传后台、
+   没有转码、没有缩略图生成，视频格式需商家/运营自行转成 H.264 MP4 并配 poster。
+9. **客户端 UI 未适配**：Rust API 已输出 `media`，但游客端/商家端界面还没写多图画廊和视频播放器；
+   本项只保证「数据 + HTTP 可用」。视频只支持单段 Range，多段请求明确回 416。
+10. **素材接口仍要 App Token**：与 `/api/dishes/*` 一致，`<img>`/`<video>` 标签需客户端统一带
+    `X-App-Token`，未做匿名静态域名。

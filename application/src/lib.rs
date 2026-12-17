@@ -272,6 +272,7 @@ impl SanGuaiServices {
             blurb: None,
             tags: Vec::new(),
             signature: Vec::new(),
+            media: Vec::new(),
             address: None,
             hours: None,
             sponsored: false,

@@ -9,6 +9,7 @@ subtype: ""
 price: ""
 hours: ""
 images: []
+media: []
 related: []
 verified: "待核实"
 source: "运营手工录入"

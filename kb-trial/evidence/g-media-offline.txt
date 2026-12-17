@@ -1,0 +1,36 @@
+问题：马站底辣味馆有什么招牌菜，有图片或视频吗
+入口：offline / top_k=3 / 知识条目=46
+
+【软匹配候选】（不设硬门槛，全部带出来给 AI 判断）
+| # | 分数 | 条目 | 类型 | 命中理由 |
+|---:|---:|---|---|---|
+| 1 | 1.000 | 马站底辣味馆（样板） (`qingwei`) | 商家 | 概念命中：辣；词面依据：辣、鸭头；正文词面相关 BM25=0.89；标题/别名相似=1.00 |
+| 2 | 0.513 | 衢州夜宵去哪吃 (`yeshi`) | FAQ | 概念命中：辣；词面依据：三头一掌；正文词面相关 BM25=0.56 |
+| 3 | 0.434 | 三头一掌是什么 (`santouyizhang`) | FAQ | 概念命中：辣；词面依据：辣、香辣；正文词面相关 BM25=0.28 |
+
+【回答】
+按资料库，先推荐「马站底辣味馆（样板）」。老城深巷里的辣味小馆，本地人宵夜的老据点。标签写的是：本地特色、性价比高。位置在柯城区·马站底街。
+
+![马站底辣味馆（样板）](/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/assets/dishes/santouyizhang.png)
+
+
+
+[▶ 样板宣传片：两道招牌菜轮播（生成占位，非实拍）](/root/.hermes-web-ui/.ekko/workspace/default/person-main-b43126b5-ee5b-4bfb-b21c-eb2985cd91bc/repo/assets/media/demo-qingwei.mp4)
+
+资料里没有写死的：明确价格、明确营业/开放时间，以官方/店家当天公告为准。
+
+【原文事实】（来自知识库明确写出的内容）
+- 老城深巷里的辣味小馆，本地人宵夜的老据点（来源：qingwei）
+- 标签：本地特色、性价比高（来源：qingwei）
+- 位置：柯城区·马站底街（来源：qingwei）
+- 有图片：assets/dishes/santouyizhang.png、assets/dishes/youzha.png（来源：qingwei）
+- 有宣传素材：菜品（assets/dishes/santouyizhang.png）、菜品（assets/dishes/youzha.png）、宣传片（assets/media/demo-qingwei.mp4）（来源：qingwei）
+
+【资料里没写的】
+- 明确价格、明确营业/开放时间；没有就不编，以官方/店家当天公告为准。
+
+【本次用到的条目】
+- 马站底辣味馆（样板）
+
+【模式】离线模板拼接（非模型生成）
+

@@ -1,0 +1,29 @@
+{
+  "id": "qingwei",
+  "title": "马站底辣味馆（样板）",
+  "images": [
+    "assets/dishes/santouyizhang.png",
+    "assets/dishes/youzha.png"
+  ],
+  "media": [
+    {
+      "type": "image",
+      "path": "assets/dishes/santouyizhang.png",
+      "caption": "三头一掌，越辣越香",
+      "role": "菜品"
+    },
+    {
+      "type": "image",
+      "path": "assets/dishes/youzha.png",
+      "caption": "油炸馃，现炸现吃",
+      "role": "菜品"
+    },
+    {
+      "type": "video",
+      "path": "assets/media/demo-qingwei.mp4",
+      "poster": "assets/dishes/santouyizhang.png",
+      "caption": "样板宣传片：两道招牌菜轮播（生成占位，非实拍）",
+      "role": "宣传片"
+    }
+  ]
+}

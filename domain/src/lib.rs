@@ -111,6 +111,68 @@ pub title: String,
 pub text: String,
 }
 
+/// 宣传素材（值对象）：商家可放多张图片 / 多段视频，按角色排序展示。
+///
+/// * `path` / `poster` 在知识库里写仓库内相对路径（如 `assets/dishes/xxx.png`），
+///   出卡片时由 [`MediaItem::served`] 转成可直接 GET 的 `/api/media/...` 地址；
+/// * 视频必须有 `poster`，客户端先显示封面，避免黑块；
+/// * 旧条目没有 `media` 时为空数组，行为与 v0.8 完全一致。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MediaItem {
+    /// `image` | `video`
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 仓库内相对路径，或已经是 http(s)/绝对路径。
+    pub path: String,
+    /// 视频封面（图片路径）；图片可留空。
+    #[serde(default)]
+    pub poster: Option<String>,
+    /// 一句话说明（商家自己写的宣传语）。
+    #[serde(default)]
+    pub caption: Option<String>,
+    /// 展示角色：门头 / 环境 / 菜品 / 宣传片（缺省按「其他」排在最后）。
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+impl MediaItem {
+    /// 角色排序：门头 → 环境 → 菜品 → 宣传片 → 其他；同角色图片在视频前。
+    fn sort_rank(&self) -> (u8, u8) {
+        let role_rank = match self.role.as_deref().unwrap_or("") {
+            "门头" => 0,
+            "环境" => 1,
+            "菜品" => 2,
+            "宣传片" => 3,
+            _ => 4,
+        };
+        let kind_rank = if self.kind == "video" { 1 } else { 0 };
+        (role_rank, kind_rank)
+    }
+
+    /// 仓库内相对路径 → 客户端可直接请求的静态地址。
+    /// 已经写成 http(s) / `/...` 的地址原样保留，方便以后换 CDN。
+    fn served(raw: &str) -> String {
+        let p = raw.trim();
+        if p.is_empty()
+            || p.starts_with("http://")
+            || p.starts_with("https://")
+            || p.starts_with('/')
+        {
+            p.to_string()
+        } else {
+            format!("/api/media/{}", p.trim_start_matches("./"))
+        }
+    }
+
+    /// 出卡用副本：path/poster 换成可请求地址。
+    pub fn served_copy(&self) -> Self {
+        let mut m = self.clone();
+        m.path = Self::served(&self.path);
+        m.poster = self.poster.as_deref().map(Self::served).filter(|s| !s.is_empty());
+        m
+    }
+}
+
 /// 店铺（聚合根）：店名、值班小妖、类型与自有问答集。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Shop {
@@ -131,6 +193,9 @@ pub tags: Vec<String>,
 /// 招牌菜列表（菜名 + 图片 + 一句话卖点）。
 #[serde(default)]
 pub signature: Vec<DishCard>,
+/// 宣传素材（多图 / 视频）。旧档案不填时为空，不影响任何现有字段。
+#[serde(default)]
+pub media: Vec<MediaItem>,
 /// 店铺位置（只写有据可查的，不编造）。
 #[serde(default)]
 pub address: Option<String>,
@@ -141,6 +206,20 @@ pub hours: Option<String>,
 /// 只能提升已命中店铺的排序，绝不能把未命中变成命中。
 #[serde(default)]
 pub sponsored: bool,
+}
+
+impl Shop {
+/// 按角色稳定排序后的宣传素材（原始 media 数组顺序不动）。
+pub fn sorted_media(&self) -> Vec<MediaItem> {
+let mut media: Vec<MediaItem> = self
+.media
+.iter()
+.filter(|m| !m.path.trim().is_empty())
+.cloned()
+.collect();
+media.sort_by_key(|m| m.sort_rank());
+media
+}
 }
 
 /// 招牌菜卡（值对象）：菜名、图片资源路径、一句话卖点。
@@ -172,6 +251,9 @@ pub tags: Vec<String>,
 /// 招牌菜（含图片资源名）。
 #[serde(default)]
 pub signature: Vec<DishCard>,
+/// 多图 / 视频宣传素材，path/poster 已是可直接请求的地址。
+#[serde(default)]
+pub media: Vec<MediaItem>,
 #[serde(default)]
 pub address: Option<String>,
 #[serde(default)]
@@ -784,6 +866,7 @@ impl RecommendationService {
                 blurb: h.shop.blurb.clone(),
                 tags: h.shop.tags.clone(),
                 signature: h.shop.signature.clone(),
+                media: h.shop.sorted_media().iter().map(MediaItem::served_copy).collect(),
                 address: h.shop.address.clone(),
                 hours: h.shop.hours.clone(),
                 sponsored: h.shop.sponsored,
@@ -1122,6 +1205,7 @@ mod recommendation_tests {
                 image: "santouyizhang.png".into(),
                 note: "辣得过瘾".into(),
             }],
+            media: Vec::new(),
             address: Some("水亭街".into()),
             hours: Some("10:00-21:00".into()),
             sponsored,
@@ -1181,6 +1265,56 @@ mod recommendation_tests {
         let s: Shop = serde_json::from_str(old).unwrap();
         assert!(s.tags.is_empty() && s.signature.is_empty());
         assert!(!s.sponsored && s.blurb.is_none());
+        assert!(s.media.is_empty(), "没有 media 的旧店铺必须原样兼容");
+    }
+
+    #[test]
+    fn media_sorted_by_role_and_served_paths() {
+        let mut s = shop("a", "河边小灶", vec!["有情调"], false);
+        s.media = vec![
+            MediaItem {
+                kind: "video".into(),
+                path: "assets/media/demo.mp4".into(),
+                poster: Some("assets/dishes/youzha.png".into()),
+                caption: Some("宣传片".into()),
+                role: Some("宣传片".into()),
+            },
+            MediaItem {
+                kind: "image".into(),
+                path: "assets/dishes/youzha.png".into(),
+                poster: None,
+                caption: None,
+                role: Some("菜品".into()),
+            },
+            MediaItem {
+                kind: "image".into(),
+                path: "assets/dishes/santouyizhang.png".into(),
+                poster: None,
+                caption: None,
+                role: Some("环境".into()),
+            },
+            MediaItem {
+                kind: "image".into(),
+                path: "assets/dishes/douding.png".into(),
+                poster: None,
+                caption: None,
+                role: Some("门头".into()),
+            },
+        ];
+        let sorted = s.sorted_media();
+        let roles: Vec<&str> = sorted.iter().filter_map(|m| m.role.as_deref()).collect();
+        assert_eq!(roles, vec!["门头", "环境", "菜品", "宣传片"]);
+        assert_eq!(s.media[0].role.as_deref(), Some("宣传片"), "原始数组不该被改动");
+
+        let (_, cards) = RecommendationService::answer(&[s], "dujiao", "哪家有情调").unwrap();
+        let media = &cards[0].media;
+        assert_eq!(media[0].path, "/api/media/assets/dishes/douding.png");
+        assert_eq!(media[3].path, "/api/media/assets/media/demo.mp4");
+        assert_eq!(
+            media[3].poster.as_deref(),
+            Some("/api/media/assets/dishes/youzha.png"),
+            "视频封面也要换成可请求地址"
+        );
     }
 
     #[test]

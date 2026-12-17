@@ -9,6 +9,7 @@ subtype: "小馆（样板演示，非真实商家）"
 price: "样板演示未提供人均；以店家当日菜单为准"
 hours: "16:00-24:00（样板演示，以实际为准）"
 images: ["assets/dishes/santouyizhang.png", "assets/dishes/youzha.png"]
+media: [{"type":"image","path":"assets/dishes/santouyizhang.png","caption":"三头一掌，越辣越香","role":"菜品"},{"type":"image","path":"assets/dishes/youzha.png","caption":"油炸馃，现炸现吃","role":"菜品"},{"type":"video","path":"assets/media/demo-qingwei.mp4","poster":"assets/dishes/santouyizhang.png","caption":"样板宣传片：两道招牌菜轮播（生成占位，非实拍）","role":"宣传片"}]
 related: ["santouyizhang", "hebian", "yeshi"]
 verified: "样板演示数据（非真实商家）"
 source: "v0.8.0 assets/kb.json（样板店铺批次）"

@@ -22,6 +22,8 @@
 - `type`：只能是 `商家` / `景点` / `传说` / `FAQ`。
 - `price` / `hours`：**没核实就留空**，不要猜；正文写「以官方公告为准」。
 - `images`：只填仓库里真实存在的路径（如 `assets/dishes/shiliu.png`）；没有就 `[]`。
+- `media`：多图 / 视频宣传位，JSON 数组，可留 `[]`。每项 `type`（image/video）、`path`（仓库真实路径）、`poster`（视频封面，视频必填）、`caption`（一句宣传语）、`role`（门头/环境/菜品/宣传片）。示例：
+  `media: [{"type":"image","path":"assets/dishes/shiliu.png","caption":"胡柚礼盒","role":"菜品"},{"type":"video","path":"assets/media/demo-qingwei.mp4","poster":"assets/dishes/santouyizhang.png","caption":"样板宣传片（生成占位）","role":"宣传片"}]`
 - `related`：其他条目的 `id`，没有就 `[]`。
 - `verified`：`已核实` / `待核实` / `样板演示`，如实写。
 - `summary`：一句话，游客能听懂。
