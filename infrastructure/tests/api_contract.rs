@@ -143,6 +143,36 @@ fn read(resp: Result<ureq::Response, ureq::Error>) -> (u16, serde_json::Value, O
 }
 
 #[test]
+fn each_chat_adds_one_turn_to_the_same_session() {
+    let srv = start_server("turn_count");
+    for (context, shop_id) in [("visitor", None), ("shop", Some("techang"))] {
+        let mut session_id = None;
+        let mut counts = Vec::new();
+        for _ in 0..3 {
+            let (status, reply, _) = post(
+                &srv.addr,
+                "/v1/chat",
+                serde_json::json!({
+                    "context": context,
+                    "shop_id": shop_id,
+                    "device_id": "turn-test",
+                    "monster": "dujiao",
+                    "session_id": session_id,
+                    "message": "胡柚怎么保存",
+                }),
+            );
+            assert_eq!(status, 200, "{reply}");
+            let id = reply["data"]["session_id"].as_str().expect("应返回会话 ID");
+            assert_eq!(session_id.get_or_insert_with(|| id.to_owned()), id);
+            let (status, session, _) = get(&srv.addr, &format!("/v1/sessions/{id}"));
+            assert_eq!(status, 200, "{session}");
+            counts.push(session["data"]["turn_count"].as_u64().unwrap());
+        }
+        assert_eq!(counts, [1, 2, 3], "{context} 每次提问只计一轮");
+    }
+}
+
+#[test]
 fn healthz_is_loopback_only_and_enveloped() {
     let srv = start_server("health");
     // 本机回环：200 + 统一外壳。

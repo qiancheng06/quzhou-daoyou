@@ -503,23 +503,8 @@ impl SanGuaiServices {
         let device = self.register_device_for(start)?;
         let mut start = start.clone();
         start.device_id = device.device_id.clone();
+        // start_or_resume 已在仓储内记录本轮提问，复用会话时再调用 touch 会重复计数。
         let session = self.sessions.start_or_resume(&start)?;
-        // P2-14：把本轮提问落进会话（last_active_ms / turn_count / monster）。
-        // start_or_resume 在「复用当天会话」时也会 +1，与 touch 叠加会双计，
-        // 所以复用路径先回退一次，再由 touch 统一记账；新建会话本身就是第 1 轮，
-        // 不再补 touch（语义：start 记第 1 轮，之后每问一轮 touch 一次）。
-        let session = if session.turn_count > 1 {
-            let mut s = session;
-            s.turn_count -= 1;
-            let touched = self.sessions.touch(&s.id, &s.monster)?;
-            if touched.last_active_ms >= s.last_active_ms {
-                touched
-            } else {
-                s
-            }
-        } else {
-            session
-        };
         Ok(self.ask_inner(
             entries,
             &session.monster,
