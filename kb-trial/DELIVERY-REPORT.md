@@ -217,7 +217,7 @@ python3 -I switch_model.py deepseek
 | 构建验证走 GitHub Actions | ✅ 遵守；Rust 改动的编译与测试全部交给 CI |
 | v0.8.0 店铺名/招牌菜图/推广位兼容 | ✅ 卡片新增 `media`，旧字段原样；无 media 的店输出 `[]` |
 | 清理临时产物 | ✅ 已删 `__pycache__`、误建嵌套目录；`target/` 为本机既有，不动 |
-| 磁盘占用 | `kb-trial/` 约 **616K**（含 evidence）；`assets/media/` **44K**；根盘 40G 已用 27G、可用 14G（67%） |
+| 磁盘占用 | `kb-trial/` 约 **532K**（含 evidence，已清 `__pycache__`）；`assets/media/` **44K**；根盘 40G 已用 27G、可用 14G（68%） |
 
 自检命令与结果：
 
