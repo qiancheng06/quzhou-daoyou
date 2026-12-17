@@ -154,8 +154,8 @@ python3 -I -m unittest discover -s tests -v
 
 ## 提交记录
 
-- 功能/知识/评测提交：见 `git log --oneline -2` 的第一条（本次新增 `kb-trial/`）
-- 报告补填提交：HEAD，仅补本报告的提交号
+- 功能/知识/评测提交：`e59e02c0c52f90092e9bd692ed59a9c01a0f8669`（`e59e02c`，新增 `kb-trial/` 全部内容）
+- 报告补填提交：本条（HEAD），仅补本报告的提交号
 - 远端：`origin/main`（`https://github.com/monikalnbo/quzhou-daoyou.git`）
 
 ## 未完成 / 受限项（如实列出）
